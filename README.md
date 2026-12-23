@@ -180,6 +180,16 @@ The installer shows download progress and checks direct downloads against the SH
 | Windows | Checks WinGet for the exact package, then tries Scoop. If neither is available, saves User Setup in Downloads for you to run. |
 | Linux | Uses APT on Debian 13+ and Ubuntu 24.04+, DNF on Fedora and Nix on NixOS. On other distributions, choose AppImage, DEB, RPM, Flatpak, Snap or Nix. |
 
+### Debian and Ubuntu
+
+On Debian 13+ and Ubuntu 24.04+, download the `.deb` for your architecture (x64 or ARM64) from the [latest release](https://github.com/rokartur/rscode/releases/latest). In the download directory, run this command with your filename in place of the x64 example:
+
+```sh
+sudo apt install ./RSCode-1.151.0.5-linux-x64.deb
+```
+
+APT installs the dependencies, and the package adds `rscode` to your PATH. To update, install the newer `.deb` the same way. To uninstall, run `sudo apt remove rscode`. To make the package from source, see [Build a Debian package](docs/packaging.md#build-a-debian-package).
+
 <details>
 <summary>Install directly with a package manager</summary>
 
@@ -207,13 +217,7 @@ nix run github:rokartur/rscode
 <details>
 <summary><b>Linux</b> · Manual installation and other packages</summary>
 
-Download the package for your architecture. In the download directory, run the matching command with your filename in place of the x64 example. Both installers resolve dependencies and add `rscode` to your PATH.
-
-**Debian 13 / Ubuntu 24.04 or newer**
-
-```sh
-sudo apt install ./RSCode-1.151.0.1-linux-x64.deb
-```
+Download the package for your architecture. In the download directory, run the command with your filename in place of the x64 example. DNF resolves dependencies, and the package adds `rscode` to your PATH. For the `.deb`, see [Debian and Ubuntu](#debian-and-ubuntu).
 
 **Fedora**
 

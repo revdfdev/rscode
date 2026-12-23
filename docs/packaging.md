@@ -115,6 +115,25 @@ The helper is the app's own executable: `app/src/main.rs` hands `app/src/update/
 
 **Trap:** the feed's platform is `exthost/src/stores/mod.rs::CURRENT_TARGET_PLATFORM`, fixed at compile time: an x64 build under Rosetta stays on the x64 feed. Linux and Windows have no apply path. A found update waits in `AvailableForDownload`, and Download opens `downloadUrl` (the latest release's page) in the browser, else the archive's link (`updateService.linux.ts`). `spawn_helper` on Windows only fails. No feed names the AppImage, the `.deb` or the `.rpm`.
 
+## Build a Debian package
+
+Build on Ubuntu 24.04 or Debian 13, on the architecture the package is for: the binary needs at least the glibc it was linked with, so a package built on a newer system may not start on an older one. Install the tools in [CONTRIBUTING.md](../CONTRIBUTING.md#setup), then the system packages:
+
+```sh
+sudo apt install build-essential pkg-config clang cmake file dpkg-dev rpm zstd \
+  libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
+  libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev
+```
+
+Follow the source build in [CONTRIBUTING.md](../CONTRIBUTING.md#setup) through `cargo gc build --release -p app`. Its link step can use more than 16 GB of memory; `.github/workflows/linux.yml` adds 16 GB of swap for it. Then, from the repository root:
+
+```sh
+LINUX_FORMAT=linux port/tools/linux/package-linux
+sudo apt install ./native/target/RSCode-*-linux-x64.deb
+```
+
+On arm64, replace `x64` with `arm64`. `LINUX_FORMAT=linux` skips the AppImage; the script still writes the `.tar.gz`, `.rpm` and `.pacman` beside the `.deb`. If `native/target` holds packages from earlier builds, name the file instead of using `*`.
+
 ## Flatpak and Snap previews
 
 After `port/tools/linux/package-linux`, run `port/tools/linux/store-packages native/target/RSCode-linux-x64` on x64 or replace `x64` with `arm64` on arm64. Install `snapd` and `flatpak` on the builder. The script stages one private copy, removes `updateUrl` from its product metadata and writes `.snap` and `.flatpak` beside the archive. Insiders uses the Flatpak beta branch and Snap grade devel. The archive keeps its feed.
