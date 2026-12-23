@@ -120,12 +120,12 @@ The helper is the app's own executable: `app/src/main.rs` hands `app/src/update/
 Build on Ubuntu 24.04 or Debian 13, on the architecture the package is for: the binary needs at least the glibc it was linked with, so a package built on a newer system may not start on an older one. Install the tools in [CONTRIBUTING.md](../CONTRIBUTING.md#setup), then the system packages:
 
 ```sh
-sudo apt install build-essential pkg-config clang cmake file dpkg-dev rpm zstd \
+sudo apt install build-essential pkg-config clang cmake file dpkg-dev rpm zstd curl jq unzip \
   libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
   libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev
 ```
 
-Follow the source build in [CONTRIBUTING.md](../CONTRIBUTING.md#setup) through `cargo gc build --release -p app`. Its link step can use more than 16 GB of memory; `.github/workflows/linux.yml` adds 16 GB of swap for it. Then, from the repository root:
+Follow the source build in [CONTRIBUTING.md](../CONTRIBUTING.md#setup) through `cargo gc build --release -p app`, and run `port/tools/build/fetch-ghostty-zig-packages` before that command: with an empty Zig cache, Zig 0.17.1 can crash while it fetches these packages. The link step can use more than 16 GB of memory; `.github/workflows/linux.yml` adds 16 GB of swap for it. Then, from the repository root:
 
 ```sh
 LINUX_FORMAT=linux port/tools/linux/package-linux
