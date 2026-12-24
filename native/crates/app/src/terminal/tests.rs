@@ -96,6 +96,18 @@ fn read_until_exit(receiver: &mut PtyReceiver) -> (Vec<u8>, Option<i32>) {
 
 #[cfg(unix)]
 #[test]
+fn injected_arguments_start_the_shell_instead_of_the_users() {
+    let mut launch = shell("printf user", "");
+    launch.injected_args = Some(vec!["-c".into(), "printf injected".into()]);
+    let (_instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    let (output, code) = read_until_exit(&mut receiver);
+    assert_eq!(output, b"injected");
+    assert_eq!(code, Some(0));
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unacknowledged_flood_stops_after_one_read_past_the_high_watermark() {
     let launch = shell("dd if=/dev/zero bs=1024 count=512 2>/dev/null; printf tail; exit 17", "");
     let (_instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
