@@ -912,6 +912,53 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
     });
 }
 
+/// ptyService.ts `serializeTerminalState` stores the launch without the arguments terminalProcess.ts injects, so a
+/// revived shell gets shell integration again (rscode#1652).
+#[cfg(unix)]
+#[gpui::test]
+fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-integration-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let launches = |workbench: &Workbench| {
+        let ids = workbench.terminal_view.group_instances().concat();
+        ids.into_iter()
+            .map(|id| {
+                let launch = &workbench.terminal_view.instance(id).unwrap().launch;
+                (launch.executable.clone(), launch.args.clone(), launch.env.get("VSCODE_INJECTION").cloned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = ["/bin/bash", "/bin/zsh"].map(|shell| (shell.into(), Vec::<String>::new(), Some("1".to_owned())));
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), cwd: std::env::temp_dir(), ..Default::default() };
+            workbench.add_terminal(launch, None, window, cx);
+        }
+        workbench.persist_terminal_state();
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.revive_terminals(window, cx);
+        assert_eq!(launches(workbench), expected);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {
