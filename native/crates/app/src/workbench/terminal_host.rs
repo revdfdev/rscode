@@ -349,6 +349,7 @@ impl Workbench {
         let zdotdir = injection::zsh_folder(&std::env::temp_dir(), &user);
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
+        launch.injected_args = Some(injection.args);
 
         if !injection.files_to_copy.is_empty()
             && let Err(error) = injection::create_private_dir(&zdotdir)
@@ -363,7 +364,6 @@ impl Workbench {
                 return;
             }
         }
-        launch.injected_args = Some(injection.args);
         launch.env.extend(injection.env);
     }
 

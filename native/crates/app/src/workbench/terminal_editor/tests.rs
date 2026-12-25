@@ -946,6 +946,8 @@ fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
             workbench.add_terminal(launch, None, window, cx);
         }
         workbench.persist_terminal_state();
+        let zsh = &workbench.stored_buffer_state().unwrap()["state"][1]["shellLaunchConfig"];
+        assert_eq!((&zsh["args"], &zsh["configuredArgs"]), (&serde_json::json!(["-i"]), &serde_json::json!([])));
         workbench.workspace_storage.clone()
     });
 
@@ -959,7 +961,7 @@ fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A zsh whose startup files cannot be prepared starts with the launch as it was, without the integration.
+/// A zsh whose startup files cannot be prepared starts without the integration, with only its arguments recorded.
 #[cfg(unix)]
 #[gpui::test]
 fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
@@ -981,7 +983,12 @@ fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut
         workbench.app_root = dir.clone();
         let mut prepared = launch.clone();
         workbench.prepare_terminal_launch(&mut prepared);
-        assert_eq!(prepared, launch);
+        assert_eq!(prepared, crate::terminal::ShellLaunchConfig
+            {
+                injected_args: Some(vec!["-il".into()]),
+                ..launch
+            }
+        );
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
