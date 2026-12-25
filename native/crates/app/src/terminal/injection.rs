@@ -105,7 +105,7 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
             } else {
                 return None;
             };
-            env.insert("ZDOTDIR".into(), zdotdir.to_str()?.into());
+            env.insert("ZDOTDIR".into(), zdotdir.to_string_lossy().into_owned());
             env.insert("USER_ZDOTDIR".into(), user_zdotdir.into());
             for (source, dest) in [("shellIntegration-rc.zsh", ".zshrc"), ("shellIntegration-profile.zsh", ".zprofile"), ("shellIntegration-env.zsh", ".zshenv"), ("shellIntegration-login.zsh", ".zlogin")] {
                 files_to_copy.push((Path::new(scripts.as_ref()).join(source), zdotdir.join(dest)));
@@ -124,26 +124,37 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
     std::path::absolute(&folder).unwrap_or(folder)
 }
 
-/// Creates `zsh_folder` and takes the write access of others from it and from the two folders above it, up to the user
-/// data: many Linux systems make new folders writable by the user's group. Whoever can write further up can replace
-/// the settings too. A link below the user data is refused: its target can be in a folder of another user.
+/// Creates `zsh_folder` and takes the write access of others from the user data folder, `CachedData` and it: many Linux
+/// systems make new folders writable by the user's group. Each is locked before the one in it is looked at, so nobody
+/// can swap that one afterwards. A link below the user data and a folder of another owner are refused. Whoever can
+/// write above the user data can replace the settings too.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
-    for folder in folder.ancestors().take(2) {
-        if std::fs::symlink_metadata(folder).is_ok_and(|data| data.is_symlink()) {
-            return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
-        }
+    // `ZDOTDIR` is passed on as text.
+    if folder.to_str().is_none() {
+        return Err(std::io::Error::other("the path is not valid UTF-8"));
     }
     let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.recursive(true).create(folder)?;
+    let folders: Vec<&Path> = folder.ancestors().take(3).collect();
     #[cfg(unix)]
-    for folder in folder.ancestors().take(3).collect::<Vec<_>>().into_iter().rev() {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(folder)?.permissions().mode();
-        if mode & 0o022 != 0 {
-            // Fails on another user's folder.
-            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode & !0o022))?;
+    let mut owner = None;
+    for (depth, folder) in folders.into_iter().rev().enumerate() {
+        if depth > 0 && std::fs::symlink_metadata(folder).is_ok_and(|data| data.is_symlink()) {
+            return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
+        }
+        builder.create(folder)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let metadata = std::fs::metadata(folder)?;
+            if *owner.get_or_insert(metadata.uid()) != metadata.uid() {
+                return Err(std::io::Error::other(format!("{} belongs to another user", folder.display())));
+            }
+            if metadata.mode() & 0o022 != 0 {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(metadata.mode() & !0o022))?;
+            }
         }
     }
     Ok(())
@@ -226,12 +237,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn zsh_gets_no_injection_from_a_folder_that_is_not_utf_8() {
+    fn a_zsh_folder_that_is_not_utf_8_is_refused() {
         use std::os::unix::ffi::OsStrExt;
-        let folder = Path::new(std::ffi::OsStr::from_bytes(b"/data-\xff"));
-        let inject = |shell: &str| injection(Path::new(shell), &[], "n", Path::new("/scripts"), "", folder, "/home");
-        assert_eq!(inject("/bin/zsh"), None);
-        assert!(inject("/bin/bash").is_some());
+        let name = format!("rscode-zsh-bytes-{}-", std::process::id());
+        let root = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&[name.as_bytes(), b"\xff"].concat()));
+        assert!(create_zsh_folder(&zsh_folder(&root)).is_err());
+        assert!(!root.exists());
     }
 
     #[cfg(unix)]
