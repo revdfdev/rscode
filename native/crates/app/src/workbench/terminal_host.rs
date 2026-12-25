@@ -345,19 +345,16 @@ impl Workbench {
         let scripts = self.app_root.join(injection::SCRIPTS_DIR);
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let user = std::env::var("USER").unwrap_or_default();
-        let zdotdir = injection::zsh_folder(&std::env::temp_dir(), &user);
+        let zdotdir = injection::zsh_folder(&self.user_data());
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
         launch.injected_args = Some(injection.args);
-
         if !injection.files_to_copy.is_empty()
-            && let Err(error) = injection::create_private_dir(&zdotdir)
+            && let Err(error) = injection::create_zsh_folder(&zdotdir)
         {
             eprintln!("[terminal] shell integration: preparing {} failed: {error}", zdotdir.display());
             return;
         }
-
         for (source, dest) in &injection.files_to_copy {
             if let Err(error) = injection::replace_file(source, dest) {
                 eprintln!("[terminal] shell integration: copying {} failed: {error}", source.display());

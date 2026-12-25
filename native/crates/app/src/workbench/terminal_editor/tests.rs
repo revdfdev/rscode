@@ -977,7 +977,9 @@ fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut
         let mut prepared = launch.clone();
         workbench.prepare_terminal_launch(&mut prepared);
         assert_eq!(prepared.injected_args, Some(vec!["-il".to_owned()]));
-        assert!(prepared.env.contains_key("ZDOTDIR"));
+        let zdotdir = dir.join("CachedData/shell-integration-zsh");
+        assert_eq!(prepared.env.get("ZDOTDIR").map(Path::new), Some(zdotdir.as_path()));
+        assert!(zdotdir.join(".zshrc").is_file());
 
         // No scripts to copy there.
         workbench.app_root = dir.clone();
