@@ -131,7 +131,8 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
 /// Creates `zsh_folder` and takes the write access of others from the user data folder, `CachedData` and it: many Linux
 /// systems make new folders writable by the user's group. Each is locked before the one in it is looked at, so nobody
 /// can swap that one afterwards. A link below the user data and a folder of another user are refused, also for root.
-/// A zsh folder others could write to is cleaned. Whoever can write above the user data can replace the settings too.
+/// A zsh folder others could write to is cleaned. On macOS an access control list can let others write whatever the mode
+/// is, so those of `CachedData` and the zsh folder are removed. Whoever can write above the user data can replace the settings too.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     // SAFETY: geteuid takes no arguments, touches no memory of ours and cannot fail.
@@ -160,24 +161,86 @@ fn create_zsh_folder_of(folder: &Path, user: u32) -> std::io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // Looked at before the mode: a launch at the same time changes the mode before it removes the list.
+            #[cfg(target_os = "macos")]
+            let has_acl = depth > 0 && acl::exists(folder)?;
+            #[cfg(not(target_os = "macos"))]
+            let has_acl = false;
             let metadata = std::fs::metadata(folder)?;
             if metadata.uid() != user {
                 return Err(std::io::Error::other(format!("{} belongs to another user", folder.display())));
             }
             if depth == 2 {
-                if metadata.mode() & 0o777 != 0o700 {
+                if has_acl || metadata.mode() & 0o777 != 0o700 {
                     // Closed to others but not 0700 until it is clean: a launch at the same time, or the next one after
                     // a crash, cleans it too.
                     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o711))?;
+                    #[cfg(target_os = "macos")]
+                    acl::remove(folder)?;
                     clean_zsh_folder(folder)?;
                     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
                 }
-            } else if metadata.mode() & 0o022 != 0 {
+                continue;
+            }
+            if metadata.mode() & 0o022 != 0 {
                 std::fs::set_permissions(folder, std::fs::Permissions::from_mode(metadata.mode() & !0o022))?;
+            }
+            #[cfg(target_os = "macos")]
+            if has_acl {
+                acl::remove(folder)?;
             }
         }
     }
     Ok(())
+}
+
+/// The access control list of a file (acl(3)), which std and the libc crate do not have.
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+    use std::io::{Error, ErrorKind, Result};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    const ACL_TYPE_EXTENDED: c_uint = 0x100;
+
+    unsafe extern "C" {
+        fn acl_get_file(path: *const c_char, kind: c_uint) -> *mut c_void;
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_set_file(path: *const c_char, kind: c_uint, acl: *mut c_void) -> c_int;
+        fn acl_free(acl: *mut c_void) -> c_int;
+    }
+
+    pub fn exists(path: &Path) -> Result<bool> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: the path is NUL-terminated and outlives the call, which returns a list we own or null.
+        let acl = unsafe { acl_get_file(path.as_ptr(), ACL_TYPE_EXTENDED) };
+        if acl.is_null() {
+            let error = Error::last_os_error();
+            return if error.kind() == ErrorKind::NotFound { Ok(false) } else { Err(error) };
+        }
+        // SAFETY: the list is not null, came from `acl_get_file` and is freed only here.
+        unsafe { acl_free(acl) };
+        Ok(true)
+    }
+
+    /// Sets a list without entries.
+    pub fn remove(path: &Path) -> Result<()> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: takes a number and returns a list we own or null.
+        let acl = unsafe { acl_init(0) };
+        if acl.is_null() {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the path is NUL-terminated, and it and the list outlive the call, which copies the list.
+        let result = match unsafe { acl_set_file(path.as_ptr(), ACL_TYPE_EXTENDED, acl) } {
+            0 => Ok(()),
+            _ => Err(Error::last_os_error()),
+        };
+        // SAFETY: the list is not null, came from `acl_init` and is freed only here.
+        unsafe { acl_free(acl) };
+        result
+    }
 }
 
 /// Removes what `replace_file` does not replace, as zsh also reads other files, such as a compiled `.zshrc.zwc`. The
@@ -325,6 +388,39 @@ mod tests {
         std::os::unix::fs::symlink(root.join("cache"), root.join("CachedData")).unwrap();
         assert!(create_zsh_folder(&folder).is_err());
         assert_eq!(std::fs::read_dir(root.join("cache")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_access_control_list_does_not_open_the_zsh_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-zsh-acl-{}", std::process::id()));
+        let folder = zsh_folder(&root);
+        create_zsh_folder(&folder).unwrap();
+        let cached = root.join("CachedData");
+        assert!(!acl::exists(&cached).unwrap() && !acl::exists(&folder).unwrap());
+        let allow = |path: &Path| {
+            let rule = "everyone allow list,search,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit";
+            assert!(std::process::Command::new("/bin/chmod").args(["+a", rule]).arg(path).status().unwrap().success());
+            assert!(acl::exists(path).unwrap());
+        };
+        allow(&folder);
+        std::fs::write(folder.join(".zshrc.zwc"), "planted").unwrap();
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700, "the mode does not show the list");
+        create_zsh_folder(&folder).unwrap();
+        assert!(!acl::exists(&folder).unwrap());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        // A new zsh folder would inherit the list of `CachedData`.
+        std::fs::remove_dir(&folder).unwrap();
+        allow(&cached);
+        create_zsh_folder(&folder).unwrap();
+        assert!(!acl::exists(&cached).unwrap() && !acl::exists(&folder).unwrap());
+        let (source, dest) = (root.join("source"), folder.join(".zshrc"));
+        std::fs::write(&source, "script").unwrap();
+        replace_file(&source, &dest).unwrap();
+        assert!(!acl::exists(&dest).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
