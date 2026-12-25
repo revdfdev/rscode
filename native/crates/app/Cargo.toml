@@ -135,6 +135,7 @@ zed_extensions = { path = "../zed_extensions", features = ["test-support"] }
 exthost = { path = "../exthost", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
+rusqlite = { version = "0.44", features = ["backup"] }
 
 [features]
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]

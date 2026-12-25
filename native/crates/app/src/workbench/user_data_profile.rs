@@ -361,6 +361,7 @@ impl Workbench {
             false => Arc::new(Mutex::new(Storage::open(&profile.global_storage_home.join("state.vscdb")))),
         };
         self.restore_profile_state(storage, application);
+        self.start_kwin_blur(cx);
         if let Some(user) = self.extensions_viewlet.user.as_mut() {
             user.extensions_file = profile.extensions_resource.clone();
         }

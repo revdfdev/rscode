@@ -407,6 +407,15 @@ impl Tokenization {
         self.stored_language_at(index, offset)
     }
 
+    /// `getLanguageIdAtPosition` from the tokens line `index` has, without tokenizing any line.
+    pub fn stored_language(&self, lines: &[String], index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
+        if !self.has_grammar() {
+            return None;
+        }
+        drop(self.synced(lines));
+        self.stored_language_at(index, offset)
+    }
+
     fn stored_language_at(&self, index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
         let tokenized = self.lines.borrow();
         let tokens = &tokenized.tokens[index];

@@ -440,7 +440,7 @@ impl Workbench {
 
     /// workspaceCommands.ts `_workbench.pickWorkspaceFolder`: the workspace folders in a quick pick with `options`
     /// (`IPickOptions`); the receiver gets the picked folder's index, or null. None without folders.
-    fn pick_workspace_folder(&mut self, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<futures::channel::oneshot::Receiver<Result<Value, Value>>> {
+    pub(super) fn pick_workspace_folder(&mut self, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<futures::channel::oneshot::Receiver<Result<Value, Value>>> {
         let workspace = self.settings.lock().unwrap().workspace.clone();
         let workspace = workspace.filter(|workspace| !workspace.folders.is_empty())?;
         let items = workspace

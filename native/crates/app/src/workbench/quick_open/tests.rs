@@ -228,6 +228,23 @@ fn typing_after_quick_open_previous_editor_activates_the_first_pick(cx: &mut Tes
     assert_eq!(workbench.read_with(cx, focused_pick), ("ts".to_string(), "main.ts".to_string()));
 }
 
+/// pickerQuickAccess.ts cancels a provider's picks once the value goes to another provider.
+#[gpui::test]
+fn a_late_file_result_leaves_the_command_picks_alone(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = previous_editor_picker(cx);
+    cx.simulate_input(">");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.current().unwrap().id;
+        let input = workbench.quick_inputs.get_mut(id).unwrap();
+        let focused = input.focused.expect("a focused command");
+        input.rows[focused].item.label = "marked".into();
+        workbench.file_query_cache_progress(id, None, window, cx);
+    });
+    assert_eq!(workbench.read_with(cx, focused_pick), (">".to_string(), "marked".to_string()));
+}
+
 /// pickerQuickAccess.ts `fallbackActivePick` is the pick itself, not its place in the list.
 #[gpui::test]
 fn the_active_pick_stays_active_when_the_same_filter_lists_it_elsewhere(cx: &mut TestAppContext) {

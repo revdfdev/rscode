@@ -5,7 +5,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
-use crate::editor::{Position, Selection};
+use crate::editor::{EditReason, Position, Selection};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -121,6 +121,33 @@ fn workbench_open_with_the_modal_group_opens_the_modal_editor(cx: &mut TestAppCo
         (workbench.modal_group_open(), editor.document().path.clone(), editor.selection().head)
     });
     assert_eq!((modal, path, head), (true, dir.join("far.js"), Position { line: 2, column: 0 }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// abstractCodeEditorService.ts `getCSSTextForModelDecorationInlineClassName` writes `textDecoration` as it is, so a
+/// `display: none` after a `;` hides the range: i18n extensions show the `before` text in place of the key.
+#[gpui::test]
+fn a_decoration_type_with_display_none_hides_its_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decorations-hidden", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx)).unwrap();
+    let width = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().line_layout(1).width());
+    let options = json!({ "textDecoration": "none; display: none;", "before": { "contentText": "zwei!" } });
+    request("$registerTextEditorDecorationType", vec![json!("me.i18n"), json!("hides"), options], cx);
+    assert_eq!(width(cx), 3.);
+    // The second line, "two": "wo" hidden.
+    request("$trySetDecorationsFast", vec![json!(id), json!("hides"), json!([2, 2, 2, 4])], cx);
+    assert_eq!(width(cx), 6.);
+    // The hidden range follows an edit before it.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_selections(vec![Selection::caret(Position::new(1, 0))]);
+        editor.type_text("--");
+    });
+    assert_eq!(width(cx), 8.);
+    request("$removeTextEditorDecorationType", vec![json!("hides")], cx);
+    assert_eq!(width(cx), 5.);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -672,6 +699,150 @@ fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut Tes
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     let opened = workbench.update(cx, |workbench, cx| workbench.try_open_document(&file_uri(&dir.join("FAR.js")), &json!({}), &Value::Null, true, cx));
     assert_eq!(opened.unwrap()["path"], file_uri(&dir.join("far.js"))["path"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textFileEditorModel.ts resolves a new model with `acceptTextOnly`: `openTextDocument` of a binary file fails, so an
+/// extension can fall back to `vscode.open` and its Image Preview (rscode#1678).
+#[gpui::test]
+fn open_document_rejects_a_binary_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-document", cx);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01";
+    std::fs::write(dir.join("image.png"), png).unwrap();
+    std::fs::write(dir.join("utf16.txt"), b"\xff\xfeh\0i\0").unwrap();
+    let ask = |uri: &Value, content: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri.clone(), json!({}), content], window, cx))
+    };
+    let assert_binary = |result: Result<Value, Value>| assert!(result.unwrap_err().to_string().contains("File seems to be binary and cannot be opened as text"));
+
+    let image = file_uri(&dir.join("image.png"));
+    assert_binary(ask(&image, Value::Null, cx));
+    assert_binary(ask(&json!({ "scheme": "fake-fs", "path": "/image.png" }), json!(png.to_vec()), cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("image.png")).is_none()));
+    assert!(ask(&file_uri(&dir.join("utf16.txt")), Value::Null, cx).is_ok());
+
+    // The placeholder of a binary file has an empty model, which is not the file's text.
+    workbench.update(cx, |workbench, cx| {
+        let placeholder = workbench.read_file_editor_document("file", &dir.join("image.png"), false, false);
+        workbench.editors.open(placeholder, true);
+        workbench.editors_changed(cx);
+    });
+    assert_binary(ask(&image, Value::Null, cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `files_changed` leaves the placeholder of a binary file alone, so a file that became text is read again when an
+/// extension asks for it. Its tabs show the text without coming to the front.
+#[gpui::test]
+fn open_document_reads_a_binary_placeholder_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-became-text", cx);
+    let (file, other) = (dir.join("data.txt"), dir.join("other.txt"));
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    std::fs::write(&other, "other").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        for path in [&file, &other] {
+            let document = workbench.read_file_editor_document("file", path, false, false);
+            workbench.editors.open(document, false);
+        }
+        workbench.editors_changed(cx);
+    });
+    // A second group shows the placeholder too, behind the other file.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.activate(0);
+        drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx));
+        let document = workbench.read_file_editor_document("file", &other, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    let ask = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx))
+    };
+    assert!(ask(cx).is_err());
+
+    std::fs::write(&file, "one\ntwo").unwrap();
+    assert_eq!(ask(cx).unwrap(), file_uri(&file));
+    workbench.read_with(cx, |workbench, _| {
+        let tabs: Vec<_> = workbench.editors.all_tabs().map(|tab| (tab.document().path.clone(), tab.document().lines.clone(), tab.document().open_error.is_some())).collect();
+        let group = [(file.clone(), vec!["one".to_string(), "two".to_string()], false), (other.clone(), vec!["other".to_string()], false)];
+        assert_eq!(tabs, [group.clone(), group].concat());
+        assert_eq!(workbench.editors.active().unwrap().document().path, other);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Open Anyway gives the active group a text model of its own beside the other group's placeholder. An extension that
+/// asks for the file must not replace the unsaved text.
+#[gpui::test]
+fn open_document_keeps_unsaved_text_beside_a_binary_placeholder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-open-anyway", cx);
+    let file = dir.join("data.txt");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+        drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        workbench.reopen_file_editor("file", &file, false, true, cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "unsaved ".into(), false)], None, EditReason::ApplyEdits);
+    });
+    std::fs::write(&file, "text by now").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx)).unwrap();
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        assert!(active.is_dirty());
+        assert!(active.document().lines[0].starts_with("unsaved "));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_document_keeps_an_edit_made_to_a_binary_placeholder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-edited", cx);
+    let file = dir.join("data.txt");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "unsaved".into(), false)], None, EditReason::ApplyEdits);
+    });
+    std::fs::write(&file, "text by now").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx)).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone()), ["unsaved"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_document_of_a_deleted_binary_placeholder_says_it_does_not_read(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-deleted", cx);
+    let file = dir.join("data.bin");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+    });
+    std::fs::remove_file(&file).unwrap();
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx));
+    assert!(answer.unwrap_err().to_string().contains("Unable to read file"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The diff editor opens its sides itself: a changed binary file still gets its diff instead of an error.
+#[gpui::test]
+fn a_diff_of_a_binary_file_still_opens(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-diff", cx);
+    for name in ["old.bin", "new.bin"] {
+        std::fs::write(dir.join(name), b"a\0\0\0b").unwrap();
+    }
+    let sides = vec![file_uri(&dir.join("old.bin")), file_uri(&dir.join("new.bin"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", sides, window, cx)));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

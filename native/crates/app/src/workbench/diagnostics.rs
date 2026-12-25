@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
+use crate::editor::injected_text::LineLayout;
 use crate::editor::marker_decorations::{MAX_MARKER_DECORATIONS, MarkerDecoration};
 use crate::editor::{OpenEditor, expand_tabs};
 use crate::markers::{DEPRECATED, ERROR, HINT, INFO, MarkerService, MarkerStatistics, ReadOptions, UNNECESSARY, WARNING};
@@ -130,8 +131,8 @@ impl Workbench {
     }
 
     /// The marker decorations' `className`s on model line `line`, lowest z-index first: the squiggles of
-    /// codeEditorWidget.ts and editor.css; `x` maps a char column to its left edge.
-    pub(super) fn marker_line_decorations(&self, editor: &OpenEditor, line: usize, char_width: f32, x: impl Fn(usize) -> f32) -> Vec<AnyElement> {
+    /// codeEditorWidget.ts and editor.css.
+    pub(super) fn marker_line_decorations(&self, editor: &OpenEditor, line: usize, char_width: f32, layout: &LineLayout) -> Vec<AnyElement> {
         let model = editor.text_model();
         let mut decorations: Vec<&MarkerDecoration> = model.markers.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line).collect();
         decorations.sort_by_key(|decoration| decoration.marker.severity);
@@ -141,9 +142,10 @@ impl Workbench {
         for decoration in decorations {
             let from = if line == decoration.start.line { decoration.start.column } else { 0 };
             let to = if line == decoration.end.line { decoration.end.column } else { line_length };
-            let left = x(from);
+            let (start, end) = layout.range(from, to);
+            let left = start * char_width;
             // `showIfCollapsed`: an empty range is 1ch wide.
-            let width = if decoration.start == decoration.end { char_width } else { x(to) - left };
+            let width = if decoration.start == decoration.end { char_width } else { (end - start) * char_width };
             let squiggle = |key: &str| (self.theme.color(&format!("{key}.foreground")), self.theme.color(&format!("{key}.background")), self.theme.color(&format!("{key}.border")));
             let marker = &decoration.marker;
             let element = match marker.severity {

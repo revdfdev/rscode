@@ -293,13 +293,20 @@ impl Workbench {
         if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.covers(shown) && panel.shows(modal))) {
             return div().flex_1().min_h_0();
         }
-        // webviewEditor.ts `claimWebview` for the group that shows the panel: its editor may have moved to another
-        // window (an auxiliary one's) since the webview was made, and a macOS element only draws in its own window.
-        let claim = self.webview_panels.panels.iter_mut().find(|panel| panel.covers(shown));
-        if claim.and_then(|panel| panel.webview.as_mut()).is_some_and(|webview| !webview.reattach(window, cx)) {
+        if !self.claim_webviews(shown, window, cx) {
             return div().flex_1().min_h_0();
         }
         self.webview_body(|panel| panel.covers(shown), self.color("editor.background"))
+    }
+
+    /// webviewEditor.ts `claimWebview` for the group that shows the tab, which may have moved to another window since
+    /// the webviews were made: a macOS element only draws in its own. False while an old frame still holds one of them.
+    pub(super) fn claim_webviews(&mut self, shown: &(String, PathBuf, u32), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut claimed = true;
+        for webview in self.webview_panels.panels.iter_mut().filter(|panel| panel.covers(shown)).filter_map(|panel| panel.webview.as_mut()) {
+            claimed &= webview.reattach(window, cx);
+        }
+        claimed
     }
 
     /// The box the webview of the first matching panel shows in: its element where GPUI draws the view as one, else

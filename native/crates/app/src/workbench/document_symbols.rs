@@ -36,7 +36,13 @@ const CACHE_TRIM: usize = 11;
 impl Workbench {
     pub(super) fn register_document_symbol_commands(&mut self) {
         self.commands.register("_executeDocumentSymbolProvider", |workbench, args, _, cx| {
-            let Some((scheme, path)) = args.first().and_then(|uri| super::host_requests::uri_parts(uri).ok()) else { return Outcome::error("Illegal argument") };
+            let Some((uri, (scheme, path))) = args.first().and_then(|uri| Some((uri, super::host_requests::uri_parts(uri).ok()?))) else { return Outcome::error("Illegal argument") };
+            // `createModelReference`: a file no editor has open becomes a model.
+            if workbench.editors.model(scheme, &path).is_none()
+                && let Err(error) = workbench.try_open_document(uri, &Value::Null, &Value::Null, false, cx)
+            {
+                return Outcome::Ready(Err(error));
+            }
             let Some(model_id) = workbench.editors.model(scheme, &path).map(|editor| editor.model_id) else {
                 return Outcome::error("Illegal argument");
             };

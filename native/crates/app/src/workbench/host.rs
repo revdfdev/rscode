@@ -184,7 +184,7 @@ impl Workbench {
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             // partsSplash.ts `background`: `editorBackground`, which every theme kind has a default for.
-            let background = workbench.theme.opaque_on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
+            let background = workbench.theme.on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
             let handle = window.window_handle();
             window.replace_root(cx, |_, _| RelaunchSplash { background });
             cx.spawn(async move |_, cx| {

@@ -8,7 +8,9 @@
 
 "layer:port":
   - changed-files:
-      - any-glob-to-any-file: port/**
+      - any-glob-to-any-file:
+          - port/**
+          - extensions/**
 
 "layer:infra":
   - changed-files:

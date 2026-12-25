@@ -302,6 +302,47 @@ fn a_cursor_glides_after_the_moves_its_smooth_caret_animation_names(cx: &mut Tes
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// viewCursor.ts `_prepareRender`: `editor.cursorStyle` underline draws a 2px bar one char wide at the line's bottom,
+/// not the 2px line between the chars (rscode#1635).
+#[gpui::test]
+fn an_underline_cursor_style_draws_a_bar_under_the_char(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("underline-cursor", cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "text\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    // The rows report the cursor's box to the glide overlay, which is on only with the smooth caret animation.
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.reduceMotion", serde_json::json!("off")));
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.cursorSmoothCaretAnimation", serde_json::json!("on")));
+    let placed = |style: &str, cx: &mut VisualTestContext| {
+        // A settings file's change redraws the editor; `update_setting` alone does not.
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("editor.cursorStyle", serde_json::json!(style));
+            workbench.notify_editor_view(cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let cursor = workbench.read_with(cx, |workbench, _| workbench.cursor_glide.borrow().placed_box(0).expect("drawn"));
+        (cursor.bounds, cursor.outline)
+    };
+    let (line, _) = placed("line", cx);
+    assert_eq!(line.size.width, px(2.));
+    let (underline, _) = placed("underline", cx);
+    assert_eq!(underline.size.height, px(2.), "{underline:?}");
+    assert_eq!(underline.origin, point(line.origin.x, line.origin.y + line.size.height - px(2.)), "at the line's bottom");
+    assert!(underline.size.width > px(2.), "one char wide: {underline:?}");
+    let (thin, _) = placed("underline-thin", cx);
+    assert_eq!((thin.size.height, thin.bottom()), (px(1.), line.bottom()));
+    let (outline, is_outline) = placed("block-outline", cx);
+    assert_eq!((outline.size, is_outline), (gpui::size(underline.size.width, line.size.height), true));
+    let (line_thin, _) = placed("line-thin", cx);
+    assert_eq!(line_thin.size, gpui::size(px(1.), line.size.height));
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// viewCursors.ts `onFocusChanged`: another app's window taking the focus blurs the editor's textarea, so the cursors
 /// hide and the blink stops drawing the window; the focus coming back shows them again and restarts the blink
 /// (rscode#362).

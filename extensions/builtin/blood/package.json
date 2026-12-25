@@ -4,6 +4,10 @@
 	"description": "Syntax highlighting for Blood, and diagnostics, hovers, definitions and symbols from its language server.",
 	"version": "1.0.0",
 	"publisher": "rscode",
+	"author": {
+		"name": "rokartur",
+		"url": "https://github.com/rokartur"
+	},
 	"license": "MIT",
 	"engines": {
 		"vscode": "^1.151.0"

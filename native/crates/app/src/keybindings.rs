@@ -991,6 +991,10 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
             Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
         }
     }
+    // Port feature (Artur): the tables are upstream's export, so its key is not in them.
+    let key = if os == Os::Macintosh { "shift+alt+cmd+c" } else { "ctrl+shift+alt+c" };
+    let rule = serde_json::json!({ "command": crate::editor::BLOCK_COMMENT_LINES, "when": "editorTextFocus && !editorReadonly" });
+    items.push(rule_item(&rule, key, true).expect("a rule with a command"));
     (items, weighted)
 }
 

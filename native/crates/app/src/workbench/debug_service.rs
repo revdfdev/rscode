@@ -1454,6 +1454,7 @@ impl Workbench {
         self.update_breakpoints_hint(cx);
         self.remove_run_to_cursor_breakpoint(cx);
         let post_debug_task = session.configuration["postDebugTask"].clone();
+        let folder = session.folder_uri.as_ref().and_then(crate::debug::configuration_folder);
         let (waiters, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.debug.end_waiters).into_iter().partition(|(id, _)| id == session_id);
         self.debug.end_waiters = others;
         let tell_waiters = |waiters: Vec<(String, oneshot::Sender<()>)>| waiters.into_iter().for_each(|(_, waiter)| {
@@ -1463,7 +1464,7 @@ impl Workbench {
             true => tell_waiters(waiters),
             false => cx
                 .spawn_in(window, async move |this, cx| {
-                    if let Err(message) = run_task(&this, cx, &post_debug_task).await {
+                    if let Err(message) = run_task(&this, cx, folder.as_deref(), &post_debug_task).await {
                         let _ = on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message));
                     }
                     tell_waiters(waiters);
@@ -1676,7 +1677,7 @@ async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let Some(names) = compound["configurations"].as_array() else {
         return Err(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#compoundMustHaveConfigurations"), "Compound must have \"configurations\" attribute set in order to start multiple configurations.").into_owned());
     };
-    if !run_task_and_check_errors(this, cx, &compound["preLaunchTask"]).await? {
+    if !run_task_and_check_errors(this, cx, folder.as_deref(), &compound["preLaunchTask"]).await? {
         return Ok(false);
     }
     let mut all = true;
@@ -1951,7 +1952,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let debug_type = config["type"].as_str().unwrap_or_default().to_owned();
     let registered = on_workbench(this, cx, |workbench, _, _| workbench.debug.adapter_types.contains(&debug_type))?;
     let Some(mut config) = substitute_variables(this, cx, &folder_uri, config, &inputs).await? else { return Ok(false) };
-    if !run_debug_tasks(this, cx, tasks, &config).await? {
+    if !run_debug_tasks(this, cx, tasks, folder.as_deref(), &config).await? {
         return Ok(false);
     }
     let Some(resolved) = resolve_with_substituted_variables(this, cx, &folder_uri, config).await? else { return Ok(false) };
@@ -2039,10 +2040,11 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         }
     })?;
     let tasks = if restart_data.is_some() { DebugTasks::None } else { DebugTasks::Restart };
+    let task_folder = on_workbench(this, cx, |workbench, _, _| workbench.debug.session(session_id)?.folder_uri.as_ref().and_then(crate::debug::configuration_folder))?;
     // An extension host session reloads its development window instead.
     let extension_host = on_workbench(this, cx, |workbench, _, _| Some((workbench.extension_host_debug_session(session_id)?.id.clone(), workbench.debug.session(session_id)?.configuration.clone())))?;
     if let Some((extension_session_id, configuration)) = extension_host {
-        if run_debug_tasks(this, cx, tasks, &configuration).await? {
+        if run_debug_tasks(this, cx, tasks, task_folder.as_deref(), &configuration).await? {
             on_workbench(this, cx, |_, _, cx| super::host::run_in_extension_development_host(&extension_session_id, "workbench.action.reloadWindow", cx))?;
         }
         return Ok(());
@@ -2092,7 +2094,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let Some(configuration) = configuration else { return Ok(()) };
     if supports_restart {
-        if run_debug_tasks(this, cx, tasks, &configuration).await? {
+        if run_debug_tasks(this, cx, tasks, task_folder.as_deref(), &configuration).await? {
             let reply = on_workbench(this, cx, |workbench, _, _| workbench.restart_request(session_id))?;
             answer(reply).await?;
         }
@@ -2106,7 +2108,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let _ = stop.await;
     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-    if !run_debug_tasks(this, cx, tasks, &configuration).await? || resolved.is_none() {
+    if !run_debug_tasks(this, cx, tasks, task_folder.as_deref(), &configuration).await? || resolved.is_none() {
         return Ok(());
     }
     on_workbench(this, cx, |workbench, window, cx| workbench.relaunch_session(session_id, window, cx))?;

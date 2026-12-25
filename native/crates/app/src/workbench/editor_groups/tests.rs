@@ -1292,6 +1292,21 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// documentSymbols.ts reads its resource through `createModelReference`: a file no editor has open answers, one that
+/// does not exist fails.
+#[gpui::test]
+fn document_symbols_answer_for_a_file_that_is_not_open(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("closed-file-symbols", &["a.txt"], cx);
+    std::fs::write(dir.join("closed.json"), "{}").unwrap();
+    let mut symbols = |name: &str| {
+        let uri = exthost::scan::file_uri(&dir.join(name));
+        workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx))
+    };
+    assert!(matches!(symbols("closed.json"), crate::commands::Outcome::Pending(_)));
+    assert!(matches!(symbols("gone.json"), crate::commands::Outcome::Ready(Err(_))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// contextkeys.ts sets `dirtyWorkingCopies` from `workingCopyService.hasDirty`, which no group limits: a dirty file
 /// shown only in another group keeps Save All enabled.
 #[gpui::test]

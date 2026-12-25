@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Bounds, ContentMask, Context, Font, Pixels, Point, Rgba, SharedString, TextAlign, TextRun, Window, canvas, div, fill, prelude::*, px};
+use gpui::{App, BorderStyle, Bounds, ContentMask, Context, Font, Pixels, Point, Rgba, SharedString, TextAlign, TextRun, Window, canvas, div, fill, outline, prelude::*, px};
 
 use super::super::Workbench;
 use crate::editor::{OpenEditor, Position};
@@ -16,12 +16,14 @@ use crate::workbench::editor_options::CURSOR_SMOOTH_CARET_ANIMATION;
 pub(in crate::workbench) const DURATION: Duration = Duration::from_millis(80);
 
 /// A cursor's box and color: in window coordinates as a row lays it out, in content coordinates (the scroll left out)
-/// once the overlay has read it. A block cursor also has the char under it and that char's color.
+/// once the overlay has read it. A block cursor also has the char under it and that char's color; a `block-outline`
+/// one is only a 1px border.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::workbench) struct CursorBox {
     pub bounds: Bounds<Pixels>,
     pub color: Rgba,
     pub text: Option<(SharedString, Rgba)>,
+    pub outline: bool,
 }
 
 /// The editor's font, for the char a gliding block cursor carries, and where its text starts in the overlay.
@@ -111,7 +113,13 @@ impl CursorGlide {
     /// Where cursor `index` was drawn last, in content coordinates.
     #[cfg(test)]
     pub(in crate::workbench) fn placed_origin(&self, index: usize) -> Option<Point<Pixels>> {
-        Some(self.placed.get(index).cloned().flatten()?.bounds.origin)
+        Some(self.placed_box(index)?.bounds.origin)
+    }
+
+    /// The box cursor `index` was drawn in last, in content coordinates.
+    #[cfg(test)]
+    pub(in crate::workbench) fn placed_box(&self, index: usize) -> Option<CursorBox> {
+        self.placed.get(index).cloned().flatten()
     }
 }
 
@@ -124,6 +132,7 @@ fn interpolate(from: CursorBox, to: CursorBox, progress: f32) -> CursorBox {
         bounds: Bounds { origin: Point { x: mix(from.bounds.origin.x, to.bounds.origin.x), y: mix(from.bounds.origin.y, to.bounds.origin.y) }, size: gpui::size(mix(from.bounds.size.width, to.bounds.size.width), mix(from.bounds.size.height, to.bounds.size.height)) },
         color: Rgba { r: channel(from.color.r, to.color.r), g: channel(from.color.g, to.color.g), b: channel(from.color.b, to.color.b), a: channel(from.color.a, to.color.a) },
         text: to.text,
+        outline: to.outline,
     }
 }
 
@@ -178,7 +187,8 @@ impl Workbench {
                         for index in 0..glide.placed.len() {
                             let Some(cursor) = glide.shown(index, now) else { continue };
                             let origin = cursor.bounds.origin - scroll + bounds.origin;
-                            window.paint_quad(fill(Bounds { origin, size: cursor.bounds.size }, Rgba { a: cursor.color.a * frame.opacity, ..cursor.color }));
+                            let (bounds, color) = (Bounds { origin, size: cursor.bounds.size }, Rgba { a: cursor.color.a * frame.opacity, ..cursor.color });
+                            window.paint_quad(if cursor.outline { outline(bounds, color, BorderStyle::default()) } else { fill(bounds, color) });
                             // viewCursor.ts: a block cursor shows the char under it in its contrasting color.
                             if let Some((text, color)) = cursor.text {
                                 let run = TextRun { len: text.len(), font: frame.text.font.clone(), color: Rgba { a: color.a * frame.opacity, ..color }.into(), background_color: None, underline: None, strikethrough: None };
@@ -196,13 +206,13 @@ impl Workbench {
 }
 
 /// Where a row lays out cursor `index`: its box, and a block cursor's char, drawn by the row unless the cursor glides.
-pub(in crate::workbench) fn cursor_place(frame: &Rc<GlideFrame>, index: usize, color: Rgba, text: Option<(SharedString, Rgba)>, left: f32, top: f32, width: f32, height: f32) -> impl IntoElement {
+pub(in crate::workbench) fn cursor_place(frame: &Rc<GlideFrame>, index: usize, color: Rgba, text: Option<(SharedString, Rgba)>, outline: bool, left: f32, top: f32, width: f32, height: f32) -> impl IntoElement {
     let frame = frame.clone();
     div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(height)).child(
         canvas(
             move |bounds, _, _| {
                 if let Some(slot) = frame.laid_out.borrow_mut().get_mut(index) {
-                    *slot = Some(CursorBox { bounds, color, text });
+                    *slot = Some(CursorBox { bounds, color, text, outline });
                 }
             },
             |_, _, _, _| {},
@@ -216,7 +226,7 @@ mod tests {
     use super::*;
 
     fn cursor(x: f32, y: f32) -> CursorBox {
-        CursorBox { bounds: Bounds { origin: Point { x: px(x), y: px(y) }, size: gpui::size(px(2.), px(18.)) }, color: Rgba { r: 1., g: 1., b: 1., a: 1. }, text: None }
+        CursorBox { bounds: Bounds { origin: Point { x: px(x), y: px(y) }, size: gpui::size(px(2.), px(18.)) }, color: Rgba { r: 1., g: 1., b: 1., a: 1. }, text: None, outline: false }
     }
 
     fn glide_at(placed: Vec<Option<CursorBox>>, model: u32, heads: Vec<Position>) -> CursorGlide {

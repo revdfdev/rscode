@@ -117,6 +117,13 @@ impl Workbench {
         }
     }
 
+    /// How many items of the bar the last frame drew: a bar forgotten before the frame drew its items once. The
+    /// glass-button test that uses it runs where a custom title bar has a left area; macOS has none.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(super) fn drawn_action_bar_item_count(&self, bar: &'static str) -> usize {
+        self.action_bars.drawn.borrow().get(bar).map_or(0, Vec::len)
+    }
+
     /// Where the last frame drew the bar's item `key`.
     pub(super) fn drawn_action_bar_item_bounds(&self, bar: &'static str, key: &str, cx: &App) -> Bounds<Pixels> {
         let focus = self.action_bar_focus(bar, key, cx);

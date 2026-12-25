@@ -755,7 +755,7 @@ impl Workbench {
         let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);
         if self.theme.settings_id == previous_theme {
-            self.customize_theme();
+            self.customize_theme(cx);
         }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();

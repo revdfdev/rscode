@@ -42,7 +42,7 @@ pub(super) mod unchanged_regions_view;
 use files::encoding::SUPPORTED_ENCODINGS;
 use serde_json::{Value, json};
 
-use font_info::EditorFont;
+use font_info::{EditorFont, EditorFontStyled as _};
 
 use super::Workbench;
 use super::editor_groups::TabBar;
@@ -62,7 +62,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -142,17 +142,15 @@ impl Workbench {
                 // The single tab draws them in its title; a compact part has none.
                 _ if !breadcrumbs || show_tabs == "single" || self.drawing_compact_part() => part,
                 _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
-            })
-            .map(|part| match self.editors.active_diff() {
-                Some(crate::diff_editor::DiffInput { custom: Some(custom), .. }) => part.child(self.custom_editor_diff_body(custom.inline, cx)),
-                Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
-                None => part,
             });
-        if self.editors.active_diff().is_some() {
-            return part;
-        }
         // The editor's borrow and `self`'s mutable ones alternate: each case returns before the next borrows
         // either. The arms of one match would hold the editor's borrow over every `&mut self` call.
+        if let Some(inline) = self.editors.active_diff().and_then(|diff| diff.custom.as_ref()).map(|custom| custom.inline) {
+            return part.child(self.custom_editor_diff_body(inline, window, cx));
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx));
+        }
         if self.playground_active() {
             return part;
         }
@@ -580,7 +578,7 @@ impl Workbench {
 
     fn pill_tab_strip_background(&self) -> Rgba {
         let editor = self.color("editor.background");
-        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
+        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| self.theme.flattened(tabs, editor))
     }
 
     /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs
@@ -1482,7 +1480,7 @@ impl Workbench {
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(metrics.font_family).font_weight(metrics.font_weight).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        div().flex_1().flex().flex_col().font_family(metrics.font_family).font_fallbacks(metrics.font_fallbacks).font_weight(metrics.font_weight).font_features(self.editor_option(editor, &FONT_LIGATURES)).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1558,6 +1556,9 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_fallbacks(metrics.font_fallbacks)
+            // domFontInfo.ts `applyFontInfo`: the lines shape with `fontFeatureSettings` (`editor.fontLigatures`).
+            .font_features(self.editor_option(editor, &FONT_LIGATURES))
             .text_size(px(metrics.font_size))
             .line_height(px(metrics.line_height))
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
@@ -1915,11 +1916,11 @@ impl Workbench {
         let minimap_changed = self.minimap.info != minimap;
         self.editors.viewport = viewport;
         self.minimap.info = minimap;
-        // A reveal waits for the focused editor's layout, not one an unfocused editor drawn before it.
-        let reveal = if self.editors.drawn.is_none() { self.editors.reveal_after_layout.take() } else { None };
         let mut rewrapped = self.configure_word_wrap();
-        if let Some(line) = reveal {
-            self.editors.active_mut().expect("laid out only with an editor open").reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport);
+        if let Some(editor) = self.editors.active_mut()
+            && let Some(line) = editor.reveal_after_layout.take()
+        {
+            editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport);
         }
         if let Some((metrics, window)) = window {
             for _ in 0..2 {
@@ -2269,29 +2270,31 @@ impl Workbench {
     }
 
     pub(super) fn shape_editor_model_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, window: &mut Window) {
-        editor.set_shaped_context(injected_text_view::editor_font_key(&metrics), self.stop_rendering_line_after);
+        let features = self.editor_option(editor, &FONT_LIGATURES);
+        editor.set_shaped_context(injected_text_view::editor_font_key(&metrics, &features), self.stop_rendering_line_after);
         if !editor.needs_shaping(line) {
             return;
         }
         editor.document().tokens.tokenize_viewport(&editor.document().lines, line, line);
-        self.shape_unshaped_editor_line(editor, line, metrics, window);
+        self.shape_unshaped_editor_line(editor, line, metrics, &features, window);
     }
 
-    fn shape_unshaped_editor_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, window: &mut Window) {
+    fn shape_unshaped_editor_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, features: &gpui::FontFeatures, window: &mut Window) {
         let tab_size = editor.document().indentation.tab_size;
         let decorations = Self::decorations_on(editor, line..=line);
         let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size, self.bracket_pair_colorization(editor));
         let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, line, tab_size));
         let runs = text_decorations::overlay_text_decoration_styles(highlights, &self.text_decoration_styles(editor, &decorations, line, tab_size));
         let default_color = gpui::Hsla::from(self.color("editor.foreground"));
-        injected_text_view::shape_line(editor, line, &metrics, default_color, &runs, self.stop_rendering_line_after, window);
+        injected_text_view::shape_line(editor, line, &metrics, features, default_color, &runs, self.stop_rendering_line_after, window);
     }
 
     pub(super) fn shape_editor_lines_in_range(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window) {
         if range.is_empty() {
             return;
         }
-        editor.set_shaped_context(injected_text_view::editor_font_key(&metrics), self.stop_rendering_line_after);
+        let features = self.editor_option(editor, &FONT_LIGATURES);
+        editor.set_shaped_context(injected_text_view::editor_font_key(&metrics, &features), self.stop_rendering_line_after);
         let mut unshaped = Vec::new();
         let mut seen = None;
         for view_line in range {
@@ -2309,7 +2312,7 @@ impl Workbench {
         }
         editor.document().tokens.tokenize_viewport(&editor.document().lines, unshaped[0], *unshaped.last().expect("checked above"));
         for line in unshaped {
-            self.shape_unshaped_editor_line(editor, line, metrics, window);
+            self.shape_unshaped_editor_line(editor, line, metrics, &features, window);
         }
     }
 
@@ -2331,7 +2334,7 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
-        let glide_text = cursor_glide::GlideText { font: gpui::Font { weight: metrics.font_weight, ..gpui::font(metrics.font_family) }, font_size: metrics.font_size, line_height: metrics.line_height, content_left: metrics.content_left() };
+        let glide_text = cursor_glide::GlideText { font: gpui::Font { weight: metrics.font_weight, features: self.editor_option(editor, &FONT_LIGATURES), fallbacks: metrics.font_fallbacks.cloned(), ..gpui::font(metrics.font_family) }, font_size: metrics.font_size, line_height: metrics.line_height, content_left: metrics.content_left() };
         let glide = cursor_look.and_then(|look| self.cursor_glide_frame(editor, look.opacity, glide_text, window, cx));
         let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
         if let Some((start, end)) = visible_model_lines {
@@ -2377,12 +2380,11 @@ impl Workbench {
         };
         // currentLineHighlight.css: high contrast draws the exact border 1px wide.
         let line_border_width = if self.theme.kind.is_high_contrast() { 1. } else { 2. };
-        // editorOptions.ts: overtype input mode draws `overtypeCursorStyle`, else `cursorStyle`; only block and line are drawn.
+        // editorOptions.ts: overtype input mode draws `overtypeCursorStyle`, else `cursorStyle`.
         let cursor_style = match (self.overtype, editor.cursor_style_override) {
-            (false, Some(style)) => json!(style),
-            (overtype, _) => json!(self.editor_option(editor, if overtype { &OVERTYPE_CURSOR_STYLE } else { &CURSOR_STYLE })),
+            (false, Some(style)) => style,
+            (overtype, _) => self.editor_option(editor, if overtype { &OVERTYPE_CURSOR_STYLE } else { &CURSOR_STYLE }),
         };
-        let block_cursor = cursor_style == json!("block");
         let cursor_background = self.theme.color("editorCursor.background");
         // outputView.ts `OutputEditor.getConfigurationOverrides`: renderLineHighlight none.
         // cellEditorOptions.ts: renderLineHighlightOnlyWhenFocus.
@@ -2632,7 +2634,7 @@ impl Workbench {
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
-                content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
+                content = content.children(self.marker_line_decorations(editor, index, char_width, &layout));
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.comment_range_highlights(editor, index, char_width, window));
@@ -2653,7 +2655,8 @@ impl Workbench {
                     .map(|(start, end, _)| start..end)
                     .collect();
                 let rendered_len = line_overflow(text, self.stop_rendering_line_after).map_or(text.chars().count(), |(limit, _, _)| limit);
-                let marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                let mut marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                marks.retain(|mark| !layout.is_hidden(*mark));
                 if !marks.is_empty() {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
@@ -2715,8 +2718,6 @@ impl Workbench {
                 }
                 for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| cursor_look.is_some() && editor.head_view_line(*cursor_index) == view_line) {
                     let look = cursor_look.expect("filtered above");
-                    // viewCursors.css `.cursor-expand`: scaleY about the line's middle.
-                    let (top, height) = (metrics.line_height * (1. - look.scale_y) / 2., metrics.line_height * look.scale_y);
                     let color = match (selections.len(), cursor_index) {
                         (1, _) => colors.cursor,
                         (_, 0) => colors.primary_cursor,
@@ -2727,41 +2728,31 @@ impl Workbench {
                         continue;
                     }
                     let x = layout.cursor_x(selection.head.column, editor.drawn_past_injections(cursor_index)) * char_width;
-                    if block_cursor {
-                        // viewCursor.ts block: one char wide (a tab too), the char under it in `editorCursor.background`,
-                        // else the caret color's opposite (viewCursors.ts).
+                    let shape = cursor_shape(cursor_style, x, metrics.line_height, || {
+                        // viewCursor.ts: the other styles are one char wide (a tab too).
                         let cluster = layout.cluster_bounds(selection.head.column);
-                        let (under, cluster_width) = if cluster.is_empty() {
-                            (String::new(), char_width)
-                        } else {
-                            let chars: String = text.chars().skip(cluster.start).take(cluster.len()).filter(|ch| *ch != '\t').collect();
-                            let width = if chars.is_empty() {
-                                char_width
-                            } else {
-                                ((layout.text_x_at(cluster.end) - layout.text_x_at(cluster.start)) * char_width).max(char_width * 0.5)
-                            };
-                            (chars, width)
-                        };
-                        let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
-                        if let Some(frame) = &glide {
-                            let under = (!under.is_empty()).then(|| (gpui::SharedString::from(under.clone()), text_color));
-                            content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, under, x, top, cluster_width, height));
-                            if frame.gliding {
-                                continue;
-                            }
+                        if cluster.is_empty() {
+                            return (String::new(), char_width);
                         }
-                        content = content.child(div().absolute().top(px(top)).left(px(x)).w(px(cluster_width)).h(px(height)).opacity(look.opacity).bg(color).text_color(text_color).child(under));
-                        continue;
-                    }
-                    // viewCursor.ts: a 2px cursor sits 1px left, between the chars.
-                    let left = if x >= 1. { x - 1. } else { x };
+                        let chars: String = text.chars().skip(cluster.start).take(cluster.len()).filter(|ch| *ch != '\t').collect();
+                        let width = if chars.is_empty() { char_width } else { ((layout.text_x_at(cluster.end) - layout.text_x_at(cluster.start)) * char_width).max(char_width * 0.5) };
+                        (chars, width)
+                    });
+                    // viewCursors.css `.cursor-expand`: scaleY about the cursor's middle.
+                    let (top, height) = (shape.top + shape.height * (1. - look.scale_y) / 2., shape.height * look.scale_y);
+                    // viewCursors.ts: a block shows the char under it in `editorCursor.background`, else the caret color's opposite.
+                    let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
+                    let under = shape.under.filter(|under| !under.is_empty());
                     if let Some(frame) = &glide {
-                        content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, None, left, top, 2., height));
+                        let under = under.clone().map(|under| (gpui::SharedString::from(under), text_color));
+                        content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, under, shape.outline, shape.left, top, shape.width, height));
                         if frame.gliding {
                             continue;
                         }
                     }
-                    content = content.child(div().absolute().top(px(top)).left(px(left)).w(px(2.)).h(px(height)).opacity(look.opacity).bg(color));
+                    let cursor = div().absolute().top(px(top)).left(px(shape.left)).w(px(shape.width)).h(px(height)).opacity(look.opacity);
+                    // viewCursors.css `.cursor-block-outline-style`: a 1px border, no background.
+                    content = content.child(if shape.outline { cursor.border_1().border_color(color) } else { cursor.bg(color).text_color(text_color).children(under) });
                 }
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {
                     content = content.child(self.drop_target_marker(layout.x(target.column) * char_width));
@@ -3379,9 +3370,8 @@ impl Workbench {
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         // editorOptions.ts `computeLayout`: the overview ruler is as wide as the vertical scrollbar.
-        let Viewport { top_whitespace, line_height, vertical_scrollbar_width: ruler_width, .. } = self.editors.viewport;
-        let zones = editor.shown_zones();
-        let line_top = move |line: usize| top_whitespace + line as f32 * line_height + zones.iter().filter(|zone| zone.0 <= line).map(|zone| zone.1).sum::<f32>();
+        let Viewport { line_height, vertical_scrollbar_width: ruler_width, .. } = self.editors.viewport;
+        let line_top = editor.line_tops(self.editors.viewport);
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -3701,6 +3691,7 @@ impl Workbench {
 #[derive(Clone, Copy)]
 pub(super) struct EditorMetrics {
     pub(super) font_family: &'static str,
+    pub(super) font_fallbacks: font_info::EditorFallbacks,
     pub(super) font_weight: gpui::FontWeight,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
@@ -3719,6 +3710,37 @@ pub(super) enum LineNumbers {
     On,
     Relative,
     Interval,
+}
+
+/// A cursor's box in its row, before `.cursor-expand` scales it.
+#[derive(Debug, PartialEq)]
+struct CursorShape {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    /// The char a block cursor shows.
+    under: Option<String>,
+    outline: bool,
+}
+
+/// viewCursor.ts `_prepareRender` and viewCursors.css for each `editor.cursorStyle`, the cursor at `x` in a row
+/// `line_height` tall; `char_under` gives the char at the cursor and its width.
+fn cursor_shape(style: &str, x: f32, line_height: f32, char_under: impl FnOnce() -> (String, f32)) -> CursorShape {
+    if matches!(style, "line" | "line-thin") {
+        let width = if style == "line" { 2. } else { 1. };
+        // A 2px cursor sits 1px left, between the chars.
+        let left = if width >= 2. && x >= 1. { x - 1. } else { x };
+        return CursorShape { left, top: 0., width, height: line_height, under: None, outline: false };
+    }
+    let (under, width) = char_under();
+    // Underline cursors are 2px tall at the line's bottom (`.cursor-underline-style`), the thin one's border 1px.
+    let (top, height) = match style {
+        "underline" => (line_height - 2., 2.),
+        "underline-thin" => (line_height - 1., 1.),
+        _ => (0., line_height),
+    };
+    CursorShape { left: x, top, width, height, under: (style == "block").then_some(under), outline: style == "block-outline" }
 }
 
 /// A comment's reply or edit editor (simpleCommentEditor.ts).
@@ -3769,9 +3791,9 @@ impl EditorMetrics {
     }
 
     pub(super) fn measure_with_min_chars(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers, min_chars: usize) -> Self {
-        let EditorFont { family, weight, size: font_size, line_height } = editor_font;
+        let EditorFont { family, fallbacks, weight, size: font_size, line_height } = editor_font;
         let text_system = window.text_system();
-        let text_font = gpui::Font { weight, ..font(family) };
+        let text_font = gpui::Font { weight, fallbacks: fallbacks.cloned(), ..font(family) };
         let font_id = text_system.resolve_font(&text_font);
         let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
@@ -3786,7 +3808,7 @@ impl EditorMetrics {
         // content box takes its width (`decoration_types::ContentStyle::text_columns`).
         crate::editor::set_emoji_columns(shaped("\u{2705}") / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_family: family, font_weight: weight, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
+        EditorMetrics { font_family: family, font_fallbacks: fallbacks, font_weight: weight, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 
@@ -4195,7 +4217,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
 
-    use super::{Corner, Cursor, LineNumbers, Reveal, SelectionCorners, line_number_label, selection_corners};
+    use super::{Corner, Cursor, LineNumbers, Reveal, SelectionCorners, cursor_shape, line_number_label, selection_corners};
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::theme::load_theme;
@@ -4209,6 +4231,26 @@ mod tests {
         assert_eq!(labels(LineNumbers::Relative, 2), "2 1 3 1 2 3 4 5 6 7 8 9");
         assert_eq!(labels(LineNumbers::Interval, 2), "  3       10  12");
         assert_eq!(labels(LineNumbers::Off, 2), "           ");
+    }
+
+    /// viewCursor.ts `_prepareRender` and viewCursors.css: each `editor.cursorStyle` has its own box (rscode#1635).
+    #[test]
+    fn each_cursor_style_draws_its_own_box() {
+        let shape = |style| cursor_shape(style, 14., 18., || ("x".to_owned(), 7.));
+        let boxes = |style| {
+            let shape = shape(style);
+            (shape.left, shape.top, shape.width, shape.height)
+        };
+        assert_eq!(boxes("line"), (13., 0., 2., 18.), "2px wide, 1px left between the chars");
+        assert_eq!(boxes("line-thin"), (14., 0., 1., 18.));
+        assert_eq!(boxes("block"), (14., 0., 7., 18.));
+        assert_eq!(boxes("block-outline"), (14., 0., 7., 18.));
+        assert_eq!(boxes("underline"), (14., 16., 7., 2.), "2px at the line's bottom, one char wide");
+        assert_eq!(boxes("underline-thin"), (14., 17., 7., 1.));
+        assert_eq!(shape("block").under.as_deref(), Some("x"), "only a block shows the char under it");
+        assert_eq!(shape("underline").under, None);
+        assert!(shape("block-outline").outline && !shape("block").outline);
+        assert_eq!(cursor_shape("line", 0., 18., || unreachable!()).left, 0., "a line cursor at x 0 stays at 0");
     }
 
     #[test]
@@ -4578,7 +4620,7 @@ mod tests {
         let (metrics, shaped0, shaped1, layout0, layout1) = workbench.update_in(cx, |workbench, window, _| {
             let editor = workbench.editors.active().expect("thai.txt is open");
             let metrics = workbench.editor_metrics(editor, window);
-            let font = gpui::Font { weight: metrics.font_weight, ..gpui::font(metrics.font_family) };
+            let font = gpui::Font { weight: metrics.font_weight, fallbacks: metrics.font_fallbacks.cloned(), ..gpui::font(metrics.font_family) };
             let shape = |text: &str| {
                 let run = gpui::TextRun { len: text.len(), font: font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
                 window.text_system().shape_line(text.to_string().into(), gpui::px(metrics.font_size), &[run], None)

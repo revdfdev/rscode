@@ -272,6 +272,7 @@ mod text_file_editor_tracker;
 mod text_files;
 mod trusted_publishers;
 pub(crate) mod manage_stores;
+pub(crate) mod add_gitignore;
 pub(crate) mod text_model_resolver;
 mod control_characters;
 mod editor_placeholder;
@@ -290,6 +291,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 use title_bar_actions::TITLE_BAR_LEADING_GROUP;
+mod window_title;
 mod type_navigation;
 pub(crate) mod unattended_restart;
 mod unicode_highlight;
@@ -357,6 +359,15 @@ const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR
 
 pub struct Workbench {
     pub theme: Theme,
+    /// Whether the rendered theme is a color theme the picker previewed and the user has not accepted: a preview
+    /// paints the window but is not the theme the settings name, so it never touches KWin's blur request.
+    theme_preview: bool,
+    /// The accepted theme while a picker preview is shown: the KWin checks (`picked_theme_glass`) evaluate the
+    /// current customizations against this theme's loaded colors instead of reloading it from disk.
+    accepted_theme: Option<Theme>,
+    /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
+    /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
+    window_glass: bool,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -603,6 +614,8 @@ pub struct Workbench {
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
     /// The activity bar's Manage button, the anchor of its menu.
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Where the title bar's glass button was drawn: the anchor of the glass menu (`glass.showMenu`).
+    pub(crate) glass_button_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Each view container title's `...`, the anchor of its menu.
     container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     /// The container whose `...` opened the menu, with that menu's `context_menus_shown`.
@@ -631,6 +644,9 @@ pub struct Workbench {
     host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
+    /// Whether `restore_profile_state` has installed the real profile and application storage: before that the
+    /// workbench holds in-memory placeholders and must not reconcile KWin's blur against them.
+    pub(super) kwin_blur_ready: bool,
     view_customizations_cache: view_locations::CustomizationsCache,
     /// `movable_views` as last built, cleared by `register_panel_view` and `set_tree_views`. `RefCell` as
     /// `moved_view_panes`: reads happen from `&self`.
@@ -712,6 +728,13 @@ pub struct Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window follows the theme's glass: a customization or the theme picker can turn it on or off after the
+        // window opened, and only render has the window at hand.
+        let glass = self.theme.glass();
+        if glass != self.window_glass {
+            self.window_glass = glass;
+            window.set_background_appearance(self.theme.window_background());
+        }
         // Cursors move and editors switch on many paths; every one of them renders.
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
@@ -728,7 +751,7 @@ impl Render for Workbench {
         self.sync_inline_breakpoints(cx);
         self.sync_inline_coverage(cx);
         // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
-        self.update_multi_diff_editor();
+        self.update_multi_diff_editor(cx);
         self.append_multi_diff_layout_logs();
         self.lay_out_floating_comment_widgets(window);
         if std::mem::take(&mut self.comments.floating.dock_zones_changed) {
@@ -742,7 +765,7 @@ impl Render for Workbench {
         self.mark_debug_views_created();
         self.update_webview_panels(window, cx);
         self.update_notebook_views(window, cx);
-        self.update_diff_editor();
+        self.update_diff_editor(cx);
         self.update_merge_editor(cx);
         self.update_diff_symbols(cx);
         self.update_multi_diff_symbols(cx);
@@ -875,8 +898,13 @@ impl Render for Workbench {
 impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
+        // `main.rs` opens the window with this theme's background appearance.
+        let window_glass = theme.glass();
         let mut workbench = Workbench {
             theme,
+            theme_preview: false,
+            accepted_theme: None,
+            window_glass,
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1055,6 +1083,7 @@ impl Workbench {
             menus: crate::menus::workbench_menus(),
             context_menu: None,
             manage_bounds: Rc::default(),
+            glass_button_bounds: Rc::default(),
             container_more_bounds: Rc::default(),
             container_more_menu: None,
             context_menus_shown: 0,
@@ -1071,6 +1100,7 @@ impl Workbench {
             menubar_focus: Default::default(),
             host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
+            kwin_blur_ready: false,
             view_customizations_cache: Default::default(),
             movable_views_cache: Default::default(),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1259,6 +1289,7 @@ impl Workbench {
         workbench.register_extension_management_commands();
         workbench.register_trusted_publisher_commands();
         workbench.register_manage_stores_commands();
+        workbench.register_add_gitignore_command();
         workbench.register_extension_host_commands();
         workbench.register_user_data_profile_commands();
         workbench.register_profiles_editor_commands();
@@ -1315,7 +1346,9 @@ impl Workbench {
             });
         })
         .detach();
-        cx.on_app_quit(|workbench, _| {
+        let kwin_window = cx.entity().downgrade();
+        let quit_kwin_window = kwin_window.clone();
+        cx.on_app_quit(move |workbench, cx| {
             workbench.store_explorer_view_state();
             workbench.store_scm_repositories_view_state();
             workbench.store_scm_view_state();
@@ -1327,10 +1360,18 @@ impl Workbench {
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
             workbench.save_named_layout_on_shutdown();
-            async {}
+            let restore = workbench.release_kwin_blur_on_quit(&quit_kwin_window, cx);
+            async move {
+                // GPUI polls this within its shutdown timeout: the desktop's own blur is back before the process
+                // leaves, when KWin answers in time.
+                if let Some(restore) = restore {
+                    let _ = restore.await;
+                }
+            }
         })
         .detach();
-        cx.on_release(|workbench, cx| {
+        cx.on_release(move |workbench, cx| {
+            workbench.release_kwin_blur(&kwin_window, cx);
             workbench.extension_locks.dispose(cx);
             workbench.flush_environment_collections();
             workbench.store_explorer_view_state();
@@ -1346,7 +1387,7 @@ impl Workbench {
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
-        workbench.customize_theme();
+        workbench.customize_theme(cx);
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
@@ -1356,11 +1397,18 @@ impl Workbench {
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
+        self.kwin_blur_ready = true;
         self.load_command_history();
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.load_hidden_commands();
         self.leave_moved_side_bar_container();
+    }
+
+    /// Reconciles KWin's blur now that the real profile and application storage are installed: the first snapshot
+    /// must not run against the placeholders of `Workbench::new` — a record saved by an earlier run can be restored.
+    pub(crate) fn start_kwin_blur(&mut self, cx: &mut Context<Self>) {
+        self.sync_kwin_blur(cx);
     }
 
     /// The opened folders, which quick pick items show their resource paths relative to.
@@ -1575,7 +1623,7 @@ impl Workbench {
             true => self.color("titleBar.activeForeground"),
             false => self.theme.color("titleBar.inactiveForeground").unwrap_or_else(|| self.color("foreground")),
         };
-        let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
+        let background = self.theme.on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
@@ -1586,6 +1634,7 @@ impl Workbench {
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
         // its own for both.
+        let windows_controls = OS == Os::Windows && !crate::full_screen::is_full_screen(window);
         let linux_controls = draws_frame
             && !crate::full_screen::is_full_screen(window)
             && (self.native_title_bar || !self.window_controls_hidden);
@@ -1635,7 +1684,8 @@ impl Workbench {
             }));
         let toolbars = self.title_bar_toolbars(window);
         let [command_center_bar, update_bar, actions_bar] = toolbars;
-        for bar in toolbars {
+        // The glass button has no toolbar container: its bar is forgotten here, whether the button shows or not.
+        for bar in toolbars.into_iter().chain([menubar::GLASS_BUTTON_BAR]) {
             self.forget_action_bar_items(bar);
         }
         // commandCenterControl.ts: the center is a nested toolbar, a tab stop of its own after the navigation buttons'.
@@ -1815,10 +1865,10 @@ impl Workbench {
                     .when(!compact, |actions| actions.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
                     .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx)),
             )
-            // On Windows and in a frameless Linux window the toolbar ends at the window controls. A child, not
-            // padding: with the 0 flex basis a padding is the area's floor, so the right area would take that much
-            // more than the left and push the center off the middle (titlebarpart.css gives both 20%).
-            .child(div().flex_none().w(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })));
+            // With the window controls drawn, the toolbar ends at their three 46px buttons. A child, not padding: with the
+            // 0 flex basis a padding is the area's floor, so the right area would take that much more than the left and
+            // push the center off the middle (titlebarpart.css gives both 20%).
+            .child(div().flex_none().w(px(if windows_controls || linux_controls { 138. + 12. } else { 12. })));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         let left = if OS == Os::Windows && !auxiliary && command_center_visible {
@@ -1853,14 +1903,14 @@ impl Workbench {
             .child(right)
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
-            .when(OS == Os::Windows, |bar| {
+            .when(windows_controls, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
                     .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
-            .when(!cfg!(target_os = "linux"), |bar| {
+            .when(OS == Os::Macintosh || windows_controls, |bar| {
                 bar.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
                     2 => window.titlebar_double_click(),
                     _ => window.start_window_move(),
@@ -1883,7 +1933,7 @@ impl Workbench {
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
     fn shell_background(&self, active: bool) -> Rgba {
         let shell = if active { "modernUI.shellBackground" } else { "modernUI.inactiveShellBackground" };
-        self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
+        self.theme.on_workbench(shell).or_else(|| self.theme.on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
     /// The notebook input owns the title while its embedded cell editor has focus.
@@ -1895,20 +1945,6 @@ impl Workbench {
         Some(editor)
     }
 
-    /// windowTitle.ts `getFullWindowTitle` with the macOS `window.title` default
-    /// `${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}`, the last two
-    /// empty here, or `nameLong` when it is empty, with the title decorations.
-    pub(crate) fn window_title(&self) -> String {
-        let root_name = self.workspace().map(Workspace::label).unwrap_or_default();
-        let active_editor = self.title_editor().map(|editor| self.editor_name(editor)).unwrap_or_default();
-        let parts: Vec<_> = [active_editor, root_name].into_iter().filter(|part| !part.is_empty()).collect();
-        let title = match parts.is_empty() {
-            true => crate::product::name_long().to_string(),
-            false => parts.join(" \u{2014} "),
-        };
-        self.title_decorated(title)
-    }
-
     /// windowTitle.ts `getTitleDecorations`: "[Extension Development Host]" before the title in an extension
     /// development window.
     fn title_decorated(&self, title: String) -> String {
@@ -1918,15 +1954,22 @@ impl Workbench {
         }
     }
 
-    /// windowTitle.ts `getCommandCenterLabel` with commandCenterControl.ts `showFileName: showTabs === 'none'`: the
-    /// active editor's short title, dirty marked, else the workspace name, else "Search", after the title decorations.
+    /// windowTitle.ts `getCommandCenterLabel` with commandCenterControl.ts `showFileName: showTabs === 'none'`: a
+    /// configured window title, else the active editor's short title, dirty marked, else the workspace name, else
+    /// "Search", after the title decorations.
     fn command_center_label(&self) -> String {
-        let file_name = self.title_editor().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
-            let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
-            format!("{dirty}{}", self.editor_name(editor))
-        });
-        let label = file_name.or_else(|| self.workspace().map(Workspace::label)).filter(|label| !label.is_empty());
-        self.title_decorated(label.unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#commandCenterLabel.search"), "Search").into_owned()))
+        let label = match self.is_custom_title_format() {
+            true => Some(self.templated_title()),
+            false => {
+                let file_name = self.title_editor().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
+                    let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
+                    format!("{dirty}{}", self.editor_name(editor))
+                });
+                file_name.or_else(|| self.workspace().map(Workspace::label))
+            }
+        };
+        let label = label.filter(|label| !label.is_empty()).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#commandCenterLabel.search"), "Search").into_owned());
+        self.title_decorated(label).replace("\r\n", "\u{23ce}").replace(['\r', '\n'], "\u{23ce}")
     }
 
     /// commandCenterControl.ts `getTooltip`; its submenu has no keybinding, so "Search {0} \u{2014} {1}".
@@ -1985,16 +2028,19 @@ impl Workbench {
                     .when(self.side_bar_visible() && !left, |bar| bar.rounded_r(px(8.)))
                     .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
             })
-            .child(self.action_bar(
-                "activity",
-                true,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if compact { 4. } else { 8. }))
-                    .children(items.into_iter().map(|(_, item)| item)),
-                cx,
-            ))
+            .child(
+                div().w_full().flex().flex_col().gap(px(if compact { 4. } else { 8. })).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
+                    "activity",
+                    true,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(if compact { 4. } else { 8. }))
+                        .children(items.into_iter().map(|(_, item)| item)),
+                    cx,
+                )),
+            )
             .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
@@ -3234,6 +3280,11 @@ mod tests {
         assert_eq!(lines(cx), ["/* let a = 1;", "    let b = 2; */"], "editor.action.blockComment");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "undo");
+        let block_lines = if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "shift-alt-cmd-c" } else { "ctrl-shift-alt-c" };
+        cx.simulate_keystrokes(block_lines);
+        assert_eq!(lines(cx), ["/*", "let a = 1;", "    let b = 2;", "*/"], "editor.action.blockCommentLines");
+        cx.simulate_keystrokes(block_lines);
+        assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.blockCommentLines removes");
 
         let second = dir.join("b.ts");
         std::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();

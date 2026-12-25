@@ -65,6 +65,9 @@ fn a_file_backed_notebook_keeps_its_name_and_represents_its_path(cx: &mut TestAp
         assert_eq!(workbench.editor_name(workbench.editors.active_tab().unwrap()), "Лабораторна 10.ipynb");
         workbench.sync_window_title(window);
         assert_eq!(workbench.lifecycle.represented_filename.as_deref(), Some(path));
+        workbench.update_setting("window.title", json!("${activeEditorLong}${separator}${activeFolderShort}"));
+        assert_eq!(workbench.window_title_variable("activeEditorLanguageId").as_deref(), Some("python"), "the focused cell's language");
+        assert_eq!(workbench.window_title(), format!("{}{}notes", crate::quick_input::path_label(path, None), config::registry::DEFAULT_WINDOW_TITLE_SEPARATOR));
     });
 }
 
@@ -321,7 +324,8 @@ fn the_focused_cell_is_the_code_editor_the_workbench_edits(cx: &mut TestAppConte
     assert_eq!(sources(&workbench, cx), ["x", "1"]);
     workbench.update_in(cx, |workbench, window, _| {
         workbench.update_setting("workbench.editor.showTabs", json!("none"));
-        assert_eq!(workbench.window_title(), "Untitled-1.ipynb");
+        let dirty = if cfg!(target_os = "macos") { "" } else { "● " };
+        assert_eq!(workbench.window_title(), crate::workbench::window_title::default_title(&format!("{dirty}Untitled-1.ipynb")));
         assert_eq!(workbench.command_center_label(), "● Untitled-1.ipynb");
         workbench.sync_window_title(window);
         assert!(workbench.lifecycle.represented_filename.is_none());

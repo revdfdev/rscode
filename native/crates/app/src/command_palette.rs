@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::commands::Commands;
 use crate::contextkey::{Context, Expr};
+use crate::editor::BLOCK_COMMENT_LINES;
 use crate::filters::{Matches, matches_base_contiguous_sub_string, matches_words, try_normalize_to_base};
 use crate::keybindings::ExtensionSource;
 use crate::notifications::Severity;
@@ -233,7 +234,11 @@ impl MenuItem {
 /// The reference's label of a workbench or editor command: `MenuRegistry.getCommand`'s title, else the command
 /// palette item's, else the editor action's (keybindingsEditor.ts `getActionsLabels`).
 pub fn reference_label(id: &str) -> Option<&'static str> {
-    REFERENCE["labels"][id].as_str().or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
+    REFERENCE["labels"][id]
+        .as_str()
+        .or_else(|| (id == BLOCK_COMMENT_LINES).then_some("Toggle Block Comment Around Lines"))
+        .or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
+        .or_else(|| (cfg!(not(target_os = "macos")) && id == crate::menus::TOGGLE_MENU_BAR).then_some("View: Toggle Menu Bar"))
 }
 
 /// terminal.clipboard.contribution.ts registers `pasteSelection` (f1) only on Linux, so the reference's dump, made on
@@ -299,6 +304,19 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    // layoutActions.ts `ToggleMenubarAction` (f1), registered on Windows and Linux only, so the reference's dump, made on
+    // macOS, has no item for it.
+    #[cfg(not(target_os = "macos"))]
+    items.push(MenuItem {
+        id: crate::menus::TOGGLE_MENU_BAR.into(),
+        title: crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#toggleMenuBar"), "Toggle Menu Bar").into_owned(),
+        category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()),
+        description: None,
+        when: Expr::deserialize("!isSessionsWindow"),
+        precondition: Expr::deserialize("!isSessionsWindow"),
+        source: None,
+    });
+    items.push(MenuItem { id: crate::workbench::add_gitignore::ADD_GITIGNORE.into(), title: "Add Gitignore".into(), category: None, description: None, when: None, precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";
@@ -551,6 +569,7 @@ pub const EDITOR_ACTIONS: &[(&str, &str, &str, Option<&str>)] = &[
     ("editor.action.addCommentLine", "Add Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.add", Some("!editorReadonly")),
     ("editor.action.removeCommentLine", "Remove Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.remove", Some("!editorReadonly")),
     ("editor.action.blockComment", "Toggle Block Comment", "vs/editor/contrib/comment/browser/comment#comment.block", Some("!editorReadonly")),
+    (BLOCK_COMMENT_LINES, "Toggle Block Comment Around Lines", "rscode/editor/comment#blockCommentLines", Some("!editorReadonly")),
     ("editor.action.revealDefinition", "Go to Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label", Some("editorHasDefinitionProvider")),
     ("editor.action.revealDefinitionAside", "Open Definition to the Side", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclToSide.label", Some("editorHasDefinitionProvider && !isInEmbeddedEditor")),
     ("editor.action.peekDefinition", "Peek Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.previewDecl.label", Some("editorHasDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),

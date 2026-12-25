@@ -701,7 +701,8 @@ impl Workbench {
         self.activate_group(group);
         self.editors_changed(cx);
         // editorGroupView.ts `focus` focuses the active pane: a webview editor focuses its webview.
-        let webview = self.editors.active().and_then(|editor| self.webview_panels.panels.iter().find(|panel| panel.shows(editor)));
+        // A media diff's active editor is its hidden text editor, which no preview shows over.
+        let webview = self.editors.active().and_then(|editor| self.webview_panels.panels.iter().find(|panel| panel.shows(editor))).or_else(|| self.active_media_panel());
         match webview.map(|panel| panel.handle.clone()) {
             Some(handle) => self.focus_webview_panel(&handle, window, cx),
             None => self.focus_editor_in_its_window(window, cx),

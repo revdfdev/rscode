@@ -381,7 +381,7 @@ impl Workbench {
 
     /// activeMediaPreview.ts `getActiveInnerEditorPane`: the active tab's preview, for a diff the side focused last,
     /// at first the modified one. It stays that side while the status bar or a quick pick has the focus.
-    fn active_media_panel(&self) -> Option<&WebviewPanel> {
+    pub(super) fn active_media_panel(&self) -> Option<&WebviewPanel> {
         let tab = self.editors.active_tab()?;
         let shown = || self.webview_panels.panels.iter().filter(|panel| panel.media.is_some() && panel.shows(tab));
         let original = |panel: &WebviewPanel| panel.diff_part().is_some_and(|part| part.side == DiffSide::Original);
@@ -880,6 +880,7 @@ mod tests {
         cx.run_until_parked();
         // `DiffEditorInput.copy`: the split's diff gets previews of its own.
         workbench.read_with(cx, |workbench, _| assert_eq!(sides(workbench), [(true, query("HEAD"), true), (false, query(""), true)]));
+        workbench.update_in(cx, |workbench, window, _| assert!(!workbench.editor_focus.is_focused(window), "the preview has the focus, not the hidden text editor"));
     }
 
     /// `DiffEditorInput.copy` of a diff split before the file service answered: the copy's previews get their pages too.

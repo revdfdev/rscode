@@ -13,7 +13,7 @@ use crate::editor::visible_column;
 impl Workbench {
     pub(super) fn control_character_boxes(&self, text: &str, layout: &LineLayout, tab_size: usize, char_width: f32, rendered_len: usize) -> Vec<Div> {
         let mut boxes = Vec::new();
-        for (column, c) in text.chars().take(rendered_len).enumerate() {
+        for (column, c) in text.chars().take(rendered_len).enumerate().filter(|(column, _)| !layout.is_hidden(*column)) {
             let label = match control_picture(c) {
                 Some(picture) => picture.to_string(),
                 // viewLineRenderer.ts `_renderLine`: a bidi format character is its code point, 8 columns wide.

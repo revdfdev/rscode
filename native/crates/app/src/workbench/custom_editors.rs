@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use exthost::main_thread::serialized_error;
 use files::glob::{self, Options};
 use futures::channel::oneshot;
-use gpui::{Context, IntoElement, Window};
+use gpui::{Context, IntoElement, Styled, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -1167,7 +1167,12 @@ impl Workbench {
     }
 
     /// A custom editor diff's webview, or its sides' split as a side by side editor's.
-    pub(super) fn custom_editor_diff_body(&self, inline: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn custom_editor_diff_body(&mut self, inline: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = self.editors.active_tab().expect("the diff editor's tab");
+        let shown = (tab.document().scheme.clone(), tab.document().path.clone(), tab.model_id);
+        if !self.claim_webviews(&shown, window, cx) {
+            return gpui::div().flex_1().min_h_0();
+        }
         let tab = self.editors.active_tab().expect("the diff editor's tab");
         let background = self.color("editor.background");
         let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background);

@@ -2,7 +2,7 @@
 // Writes the translation block of README.md (between the `translation` markers): how many of the port's UI strings
 // reach the display language, and how many of those each VS Code language pack translates.
 // Needs upstream/ and the network (Open VSX); run after a change to the strings that go through app/src/nls.rs or to
-// a pack of port/extensions/language-pack-*:
+// a pack of extensions/builtin/language-pack-*:
 // bun port/tools/translation/readme-translation.ts
 // Offline inventory (JSON Lines on stdout, counts on stderr, no README edits or downloads):
 // bun port/tools/translation/readme-translation.ts --inventory [--pack path/to/main.i18n.json]
@@ -181,7 +181,7 @@ async function languagePack(id: string) {
 
 // The packs the port ships as built-in extensions: languages VS Code has no pack for (port/notes.md "Built-in extensions").
 function ownLanguagePacks() {
-	const extensions = join(root, 'port/extensions');
+	const extensions = join(root, 'extensions/builtin');
 	return readdirSync(extensions)
 		.filter(name => name.startsWith('language-pack-'))
 		.sort()

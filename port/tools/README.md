@@ -13,7 +13,7 @@ Run commands from the checkout root. Open a script for its arguments and environ
 | Check system integration | [Shell](checks/shell-check), [relaunch and GUI](checks/shell-gui-check), [settings](checks/settings-check), [user data](checks/user-data-fs-check) |
 | Check extensions | [Upstream API suites](extensions/api-tests), [built-in suites](extensions/extension-tests), [VSIX install and removal](extensions/extensions-check), [webviews](extensions/webview-check), [EditContext](extensions/edit-context-check) |
 | Audit privacy | [Runtime behavior](privacy/privacy-check), [network capture](privacy/network-capture), [telemetry in shipped code](privacy/telemetry-source-check) |
-| Measure performance | [Benchmark](perf/bench), [check budgets](perf/bench-check.ts), [Zed](perf/bench-zed), [Winc](perf/bench-winc) and [Wu](perf/bench-wu) launchers, [memory soak](perf/memory-soak) |
+| Measure performance | [Benchmark](perf/bench), [large tree](perf/large-tree) to open in it, [check budgets](perf/bench-check.ts), [Zed](perf/bench-zed), [Winc](perf/bench-winc) and [Wu](perf/bench-wu) launchers, [memory soak](perf/memory-soak) |
 
 ## Compare with VS Code
 
@@ -43,4 +43,4 @@ Run commands from the checkout root. Open a script for its arguments and environ
 
 Keep tests and private helpers beside the tool they serve. Put shared workspaces and input steps in [fixtures](../fixtures/) and check reports in [results](../results/). Add new commands to the relevant task above.
 
-Run `bun test port/tools port/extensions` for the Bun suite. Run `python3 port/tools/package/test_install.py` and `python3 port/tools/windows/store_test.py` for the installer and Store tests.
+Run `bun test port/tools extensions/builtin` for the Bun suite. Run `python3 port/tools/package/test_install.py` and `python3 port/tools/windows/store_test.py` for the installer and Store tests.

@@ -128,9 +128,9 @@ fn the_language_servers_of_a_language_come_from_the_running_zed_extensions(cx: &
     workbench.read_with(cx, |workbench, _| assert!(workbench.zed_code.statuses.lock().unwrap().is_empty(), "an uninstalled extension's statuses are gone"));
 }
 
-/// port/extensions/blood with its committed `extension.wasm`.
+/// extensions/builtin/blood with its committed `extension.wasm`.
 fn blood_extension() -> exthost::scan::ScannedExtension {
-    exthost::scan::scan_extension(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/blood"), true).unwrap()
+    exthost::scan::scan_extension(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../extensions/builtin/blood"), true).unwrap()
 }
 
 #[gpui::test]
@@ -387,7 +387,7 @@ fn alive(pid: &str) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
 }
 
-/// The bridge (port/extensions/zed-support) in a real extension host, through the `_zed.*` commands: the fixture
+/// The bridge (extensions/builtin/zed-support) in a real extension host, through the `_zed.*` commands: the fixture
 /// extension's server starts for a TOML file of the workspace folder and for a loose one, each with its folder as
 /// root, the user's options merged over the extension's and the language id of the manifest's `language_ids`; it gets
 /// its configuration on request and after `initialized`, and its hover reaches `_executeHoverProvider` and the
@@ -424,7 +424,7 @@ fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut extensions = workbench.read_with(cx, |workbench, _| workbench.extensions.clone());
-    extensions.push(exthost::scan::scan_extension(&checkout.join("port/extensions/zed-support"), true).unwrap());
+    extensions.push(exthost::scan::scan_extension(&checkout.join("extensions/builtin/zed-support"), true).unwrap());
     let user_data = fixture.dir.join("host-data");
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let paths = SessionPaths { app_root: Path::new(env!("VSCODE_SRC")), user_data: &user_data, workspace: Some(&workspace) };

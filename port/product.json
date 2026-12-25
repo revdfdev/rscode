@@ -422,7 +422,14 @@
 			"contribEditorContentMenu"
 		]
 	},
-	"extensionDistribution": {},
+	"extensionDistribution": {
+		"rscode": {
+			"rscode.theme": {
+				"mode": "builtin",
+				"folder": "rscode-theme"
+			}
+		}
+	},
 	"extensionStores": [
 		{
 			"id": "open-vsx",

@@ -573,6 +573,8 @@ impl Offscreen {
     /// The view gives the keyboard back first, as a hidden view always did.
     fn hide(self: &Rc<Self>) {
         self.release_keyboard();
+        // A hidden view hears no pinch, so it misses the start of the next one.
+        self.state.borrow_mut().pinch_scale = None;
         if self.window.is_visible() {
             self.window.hide();
             pump::nudge_pump();

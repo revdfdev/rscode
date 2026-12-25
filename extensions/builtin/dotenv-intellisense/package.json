@@ -4,6 +4,10 @@
 	"description": "Completes the names of the variables defined in .env files where code reads the environment.",
 	"version": "1.0.0",
 	"publisher": "rscode",
+	"author": {
+		"name": "rokartur",
+		"url": "https://github.com/rokartur"
+	},
 	"license": "MIT",
 	"engines": {
 		"vscode": "^1.148.0"

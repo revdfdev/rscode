@@ -62,7 +62,7 @@ pub enum EditReason {
 }
 
 /// How many replaces a model keeps for its other editors to follow (`sync_with_model`).
-const MAX_LOGGED_EDITS: usize = 1000;
+pub(super) const MAX_LOGGED_EDITS: usize = 1000;
 pub(super) const TYPED: EditReason = EditReason::Cursor { kind: "type", detailed_source: "keyboard" };
 
 pub(super) fn command(id: &'static str) -> EditReason {
@@ -1235,6 +1235,7 @@ impl OpenEditor {
         }
         self.injected_text.sort_by_key(|injection| injection.position);
         super::decoration_types::place_decoration_content(&self.text_decorations, lines, &mut self.injected_text);
+        self.hidden_text = super::decoration_types::hidden_text(&self.text_decorations, lines);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         self.shaped_lines.borrow_mut().clear();
         drop(model);
@@ -1512,15 +1513,15 @@ pub fn utf16_column(line: &str, column: usize) -> usize {
     line.chars().take(column).map(char::len_utf16).sum()
 }
 
-/// The text from `start` to `end`, lines joined by "\n".
 /// `TextModel.validatePosition`: a line past the document becomes the end of the last line.
-fn valid_position(lines: &[String], position: Position) -> Position {
+pub fn valid_position(lines: &[String], position: Position) -> Position {
     if position.line >= lines.len() {
         return cursor::last_position(lines);
     }
     Position::new(position.line, position.column.min(cursor::line_len(lines, position.line)))
 }
 
+/// The text from `start` to `end`, lines joined by "\n".
 pub fn text_between(lines: &[String], start: Position, end: Position) -> String {
     if start.line == end.line {
         return lines[start.line].chars().skip(start.column).take(end.column - start.column).collect();

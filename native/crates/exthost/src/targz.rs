@@ -69,6 +69,15 @@ impl Package {
         })
     }
 
+    /// Every file with its contents. A symbolic link to a file of the package has the contents of that file.
+    pub fn files(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        self.entries.iter().filter_map(move |entry| match &entry.kind {
+            Kind::File { data, .. } => Some((entry.path.as_path(), data.as_slice())),
+            Kind::Symlink(link) => Some((entry.path.as_path(), self.file(entry.path.parent()?.join(link).to_str()?)?)),
+            Kind::Directory => None,
+        })
+    }
+
     /// Installed extensions contain regular files and directories only. Downloaded tools can also
     /// contain internal links, so this check belongs to the extension installer.
     pub(crate) fn check_extension(&self) -> anyhow::Result<()> {

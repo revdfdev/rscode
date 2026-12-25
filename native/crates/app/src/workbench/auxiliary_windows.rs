@@ -82,14 +82,25 @@ impl AuxiliaryWindows {
 pub(crate) struct AuxiliaryWindow {
     workbench: WeakEntity<Workbench>,
     part: u32,
+    /// Whether the window was given the `Blurred` background on its last draw (`Theme::glass`): the editor window
+    /// follows the theme's glass the way the main window does, in its own render (`window_glass` there).
+    window_glass: bool,
     _activation: Subscription,
 }
 
 impl Render for AuxiliaryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let part = self.part;
-        match self.workbench.upgrade() {
-            Some(workbench) => workbench.update(cx, |workbench, cx| workbench.auxiliary_window_contents(part, window, cx)),
+        let workbench = self.workbench.upgrade();
+        match workbench {
+            Some(workbench) => workbench.update(cx, |workbench, cx| {
+                let glass = workbench.theme.glass();
+                if glass != self.window_glass {
+                    self.window_glass = glass;
+                    window.set_background_appearance(workbench.theme.window_background());
+                }
+                workbench.auxiliary_window_contents(part, window, cx)
+            }),
             None => div().into_any_element(),
         }
     }
@@ -302,10 +313,13 @@ impl Workbench {
         // Linux: the editor window takes the main window's title bar style (title_bar_style.rs).
         let window_decorations = super::title_bar_style::window_options_decorations(self.native_title_bar);
         let simple_full_screen = self.uses_simple_full_screen();
+        // The editor window opens in the theme's glass, as the main window does (`main.rs` `window_options`).
+        let window_glass = self.theme.glass();
+        let window_background = self.theme.window_background();
         cx.defer(move |cx| {
             let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
             // window.ts `WindowMinimumSize`.
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
+            let options = WindowOptions { window_background, window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
             let opened = cx.open_window_sync(options, |window, cx| {
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
@@ -324,6 +338,7 @@ impl Workbench {
                 cx.new(|cx| AuxiliaryWindow {
                     workbench: workbench.clone(),
                     part,
+                    window_glass,
                     _activation: cx.observe_window_activation(window, move |_, window, cx| {
                         if window.is_window_active() {
                             let _ = activated.update(cx, |workbench, cx| workbench.window_activated(Some(part), cx));

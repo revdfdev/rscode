@@ -93,6 +93,7 @@ impl OpenEditor {
     }
 
     /// `_computeContentWidth` without wrapping: the widest line drawn so far, 4 columns and the vertical scrollbar.
+    // shortcut: a view zone's `minWidthInPx` (renderLines.ts, the inline deleted lines of a diff) does not widen it (rscode#1297).
     pub fn scroll_width(&self, viewport: Viewport) -> f32 {
         // With viewport wrapping the lines fit, so only the widest drawn line counts.
         if self.word_wrap.options().is_some_and(|options| options.viewport_wrapping) {
