@@ -124,33 +124,58 @@ pub fn zsh_folder(temp: &Path, user: &str) -> PathBuf {
 }
 
 /// terminalEnvironment.ts `getShellIntegrationInjection`: the zsh folder is private to the user, so nobody
-/// else can put dotfiles in it. Refused below a folder where every user can replace it.
+/// else can put dotfiles in it. Refused when another user owns it or can replace a folder on the way to it.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    // `ZDOTDIR` is passed on as text.
+    if dir.to_str().is_none() {
+        return Err(std::io::Error::other("the path is not valid UTF-8"));
+    }
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        for parent in dir.ancestors().skip(1) {
-            // Writable by all without the sticky bit, which `/tmp` has.
-            if std::fs::metadata(parent)?.permissions().mode() & 0o1002 == 0o002 {
-                return Err(std::io::Error::other(format!("every user can replace the folders in {}", parent.display())));
-            }
-        }
-        // The mode is set on the opened folder: a link is refused, also one put there in between.
-        let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?;
-        folder.set_permissions(std::fs::Permissions::from_mode(0o1700))?;
+        // SAFETY: geteuid takes no arguments, touches no memory of ours and cannot fail.
+        make_private(dir, unsafe { libc::geteuid() })?;
     }
     Ok(())
 }
 
+#[cfg(unix)]
+fn make_private(dir: &Path, user: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    for parent in dir.ancestors().skip(1) {
+        let metadata = std::fs::metadata(parent)?;
+        if others_can_replace_in(metadata.mode(), metadata.uid(), user) {
+            return Err(std::io::Error::other(format!("another user can replace the folders in {}", parent.display())));
+        }
+    }
+    // The owner is checked and the mode set on the opened folder: a link is refused, also one put there in between.
+    let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?;
+    // Setting the mode of another user's folder fails, except for root.
+    if folder.metadata()?.uid() != user {
+        return Err(std::io::Error::other("it belongs to another user"));
+    }
+    folder.set_permissions(std::fs::Permissions::from_mode(0o1700))
+}
+
+/// Whether someone other than `user` and root can replace an entry of a folder: its owner always can, and everyone
+/// can when it is writable by all without the sticky bit, which `/tmp` has.
+#[cfg(unix)]
+fn others_can_replace_in(mode: u32, owner: u32, user: u32) -> bool {
+    owner != 0 && owner != user || mode & 0o1002 == 0o002
+}
+
 /// Copies a dotfile beside `dest` and renames it into place: a link at `dest` is replaced, not written through,
-/// a read-only `dest` is no obstacle, and a zsh that is starting never finds the file missing.
+/// a read-only `dest` is no obstacle, and a zsh that is starting never finds the file missing. A compiled `.zwc` of
+/// `dest` is removed, as zsh runs that one when it is newer.
 pub fn replace_file(source: &Path, dest: &Path) -> std::io::Result<()> {
     let staged = dest.with_extension(std::process::id().to_string());
-    if let Err(error) = std::fs::remove_file(&staged)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(error);
+    let compiled = PathBuf::from(format!("{}.zwc", dest.display()));
+    for stale in [&staged, &compiled] {
+        if let Err(error) = std::fs::remove_file(stale)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
     }
     std::fs::copy(source, &staged).and_then(|_| std::fs::rename(&staged, dest)).inspect_err(|_| {
         _ = std::fs::remove_file(&staged);
@@ -244,6 +269,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_zsh_folder_is_refused_to_another_user() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        for (mode, owner, replaceable) in [(0o755, 0, false), (0o1777, 0, false), (0o777, 0, true), (0o700, 501, false), (0o777, 501, true), (0o755, 502, true), (0o1777, 502, true)] {
+            assert_eq!(others_can_replace_in(mode, owner, 501), replaceable, "{mode:o} of {owner}");
+        }
+        assert!(others_can_replace_in(0o1777, 502, 0), "root is not safe in another user's folder");
+        let dir = std::env::temp_dir().join(format!("rscode-zsh-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&dir).unwrap().uid();
+        assert!(make_private(&dir, owner + 1).is_err());
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o755);
+        make_private(&dir, owner).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zsh_folder_that_is_not_utf_8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = format!("rscode-zsh-bytes-{}-", std::process::id());
+        let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&[name.as_bytes(), b"\xff"].concat()));
+        assert!(create_private_dir(&dir).is_err());
+        assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_zsh_dotfile_replaces_a_link_and_a_read_only_file() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("rscode-dotfile-{}", std::process::id()));
@@ -253,6 +306,7 @@ mod tests {
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::write(&other, "mine").unwrap();
         std::os::unix::fs::symlink(&other, &dest).unwrap();
+        std::fs::write(root.join(".zshrc.zwc"), "compiled").unwrap();
         for _ in 0..2 {
             replace_file(&source, &dest).unwrap();
             assert!(std::fs::symlink_metadata(&dest).unwrap().is_file());
@@ -260,7 +314,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
         assert!(replace_file(&root.join("missing"), &dest).is_err());
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3, "no staged copy is left behind");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3, "no staged or compiled copy is left behind");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
