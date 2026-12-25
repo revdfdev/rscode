@@ -116,13 +116,26 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
     Some(Injection { args: new_args, env, files_to_copy })
 }
 
+/// terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`. The path is absolute, as zsh starts in the
+/// terminal's folder and `temp` is relative with a relative `VSCODE_PORTABLE`, and has its links resolved.
+pub fn zsh_folder(temp: &Path, user: &str) -> PathBuf {
+    let temp = std::fs::canonicalize(temp).or_else(|_| std::path::absolute(temp)).unwrap_or_else(|_| temp.to_path_buf());
+    temp.join(format!("{user}-rscode-zsh"))
+}
+
 /// terminalEnvironment.ts `getShellIntegrationInjection`: the zsh folder is private to the user, so nobody
-/// else can put dotfiles in it.
+/// else can put dotfiles in it. Refused below a folder where every user can replace it.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        for parent in dir.ancestors().skip(1) {
+            // Writable by all without the sticky bit, which `/tmp` has.
+            if std::fs::metadata(parent)?.permissions().mode() & 0o1002 == 0o002 {
+                return Err(std::io::Error::other(format!("every user can replace the folders in {}", parent.display())));
+            }
+        }
         // The mode is set on the opened folder: a link is refused, also one put there in between.
         let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?;
         folder.set_permissions(std::fs::Permissions::from_mode(0o1700))?;
@@ -205,6 +218,27 @@ mod tests {
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o1700);
         std::fs::write(root.join("file"), "").unwrap();
         assert!(create_private_dir(&root.join("file/zsh")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_zsh_folder_of_a_relative_temp_folder_is_absolute() {
+        let expected = std::fs::canonicalize("src").unwrap().join("me-rscode-zsh");
+        assert!(expected.is_absolute());
+        assert_eq!(zsh_folder(Path::new("src"), "me"), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_zsh_folder_is_refused_where_every_user_can_replace_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-zsh-parent-{}", std::process::id()));
+        let dir = root.join("tmp/zsh");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (mode, accepted) in [(0o777, false), (0o1777, true), (0o755, true)] {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(create_private_dir(&dir).is_ok(), accepted, "{mode:o}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
