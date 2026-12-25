@@ -144,7 +144,7 @@ fn make_private(dir: &Path, user: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     for parent in dir.ancestors().skip(1) {
         let metadata = std::fs::metadata(parent)?;
-        if others_can_replace_in(metadata.mode(), metadata.uid(), user) {
+        if others_can_replace_in(metadata.mode(), metadata.uid(), metadata.gid(), user) {
             return Err(std::io::Error::other(format!("another user can replace the folders in {}", parent.display())));
         }
     }
@@ -157,11 +157,13 @@ fn make_private(dir: &Path, user: u32) -> std::io::Result<()> {
     folder.set_permissions(std::fs::Permissions::from_mode(0o1700))
 }
 
-/// Whether someone other than `user` and root can replace an entry of a folder: its owner always can, and everyone
-/// can when it is writable by all without the sticky bit, which `/tmp` has.
+/// Whether someone other than `user` and root can replace an entry of a folder: its owner always can, and whoever
+/// can write to it can without the sticky bit, which `/tmp` has. A group with the user's own number is the private
+/// one many Linux systems give each user, and make the user's folders writable by.
 #[cfg(unix)]
-fn others_can_replace_in(mode: u32, owner: u32, user: u32) -> bool {
-    owner != 0 && owner != user || mode & 0o1002 == 0o002
+fn others_can_replace_in(mode: u32, owner: u32, group: u32, user: u32) -> bool {
+    let written_by_others = if group == 0 || group == user { 0o002 } else { 0o022 };
+    owner != 0 && owner != user || mode & 0o1000 == 0 && mode & written_by_others != 0
 }
 
 /// Copies a dotfile beside `dest` and renames it into place: a link at `dest` is replaced, not written through,
@@ -235,6 +237,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("rscode-zdotdir-{}", std::process::id()));
         let dir = root.join("zsh");
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
         assert!(create_private_dir(&root.join("link")).is_err());
@@ -260,6 +263,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("rscode-zsh-parent-{}", std::process::id()));
         let dir = root.join("tmp/zsh");
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(root.join("tmp"), std::fs::Permissions::from_mode(0o755)).unwrap();
         for (mode, accepted) in [(0o777, false), (0o1777, true), (0o755, true)] {
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
             assert_eq!(create_private_dir(&dir).is_ok(), accepted, "{mode:o}");
@@ -272,9 +276,14 @@ mod tests {
     fn the_zsh_folder_is_refused_to_another_user() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         for (mode, owner, replaceable) in [(0o755, 0, false), (0o1777, 0, false), (0o777, 0, true), (0o700, 501, false), (0o777, 501, true), (0o755, 502, true), (0o1777, 502, true)] {
-            assert_eq!(others_can_replace_in(mode, owner, 501), replaceable, "{mode:o} of {owner}");
+            assert_eq!(others_can_replace_in(mode, owner, owner, 501), replaceable, "{mode:o} of {owner}");
         }
-        assert!(others_can_replace_in(0o1777, 502, 0), "root is not safe in another user's folder");
+        for (mode, group, replaceable) in [(0o770, 20, true), (0o1770, 20, false), (0o750, 20, false), (0o770, 501, false), (0o770, 0, false)] {
+            for owner in [0, 501] {
+                assert_eq!(others_can_replace_in(mode, owner, group, 501), replaceable, "{mode:o} of {owner} and group {group}");
+            }
+        }
+        assert!(others_can_replace_in(0o1777, 502, 502, 0), "root is not safe in another user's folder");
         let dir = std::env::temp_dir().join(format!("rscode-zsh-owner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
