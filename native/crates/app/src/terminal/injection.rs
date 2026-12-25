@@ -126,9 +126,19 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
 
 /// Creates `zsh_folder` and takes the write access of others from the user data folder, `CachedData` and it: many Linux
 /// systems make new folders writable by the user's group. Each is locked before the one in it is looked at, so nobody
-/// can swap that one afterwards. A link below the user data and a folder of another owner are refused. Whoever can
-/// write above the user data can replace the settings too.
+/// can swap that one afterwards. A link below the user data and a folder of another user are refused, also for root.
+/// A zsh folder others could write to is emptied. Whoever can write above the user data can replace the settings too.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    // SAFETY: geteuid takes no arguments, touches no memory of ours and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let user = 0;
+    create_zsh_folder_of(folder, user)
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn create_zsh_folder_of(folder: &Path, user: u32) -> std::io::Result<()> {
     // `ZDOTDIR` is passed on as text.
     if folder.to_str().is_none() {
         return Err(std::io::Error::other("the path is not valid UTF-8"));
@@ -138,8 +148,6 @@ pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     let folders: Vec<&Path> = folder.ancestors().take(3).collect();
-    #[cfg(unix)]
-    let mut owner = None;
     for (depth, folder) in folders.into_iter().rev().enumerate() {
         if depth > 0 && std::fs::symlink_metadata(folder).is_ok_and(|data| data.is_symlink()) {
             return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
@@ -149,10 +157,16 @@ pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let metadata = std::fs::metadata(folder)?;
-            if *owner.get_or_insert(metadata.uid()) != metadata.uid() {
+            if metadata.uid() != user {
                 return Err(std::io::Error::other(format!("{} belongs to another user", folder.display())));
             }
             if metadata.mode() & 0o022 != 0 {
+                // zsh also reads files that are not replaced, such as a compiled `.zshrc.zwc`.
+                if depth == 2 {
+                    std::fs::remove_dir_all(folder)?;
+                    builder.create(folder)?;
+                    continue;
+                }
                 std::fs::set_permissions(folder, std::fs::Permissions::from_mode(metadata.mode() & !0o022))?;
             }
         }
@@ -256,10 +270,15 @@ mod tests {
         for path in &folders {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).unwrap();
         }
+        let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&root).unwrap());
+        assert!(create_zsh_folder_of(&folder, user + 1).is_err());
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o777, "another user's folder is left as it is");
+        std::fs::write(folder.join(".zshrc.zwc"), "planted").unwrap();
         create_zsh_folder(&folder).unwrap();
-        for path in &folders {
-            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o755, "{}", path.display());
+        for (path, mode) in folders.iter().zip([0o755, 0o755, 0o700]) {
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode, "{}", path.display());
         }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         std::fs::remove_dir(&folder).unwrap();
         create_zsh_folder(&folder).unwrap();
         assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
