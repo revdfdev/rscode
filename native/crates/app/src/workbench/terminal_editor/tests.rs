@@ -959,6 +959,33 @@ fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A zsh whose startup files cannot be prepared starts with the launch as it was, without the integration.
+#[cfg(unix)]
+#[gpui::test]
+fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-no-integration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        let launch = crate::terminal::ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into()], cwd: std::env::temp_dir(), nonce: "nonce".into(), ..Default::default() };
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared.injected_args, Some(vec!["-il".to_owned()]));
+        assert!(prepared.env.contains_key("ZDOTDIR"));
+
+        // No scripts to copy there.
+        workbench.app_root = dir.clone();
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared, launch);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {

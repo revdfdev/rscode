@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const SCRIPTS_DIR: &str = "src/vs/workbench/contrib/terminal/common/scripts";
 
@@ -170,7 +171,8 @@ fn others_can_replace_in(mode: u32, owner: u32, group: u32, user: u32) -> bool {
 /// a read-only `dest` is no obstacle, and a zsh that is starting never finds the file missing. A compiled `.zwc` of
 /// `dest` is removed, as zsh runs that one when it is newer.
 pub fn replace_file(source: &Path, dest: &Path) -> std::io::Result<()> {
-    let staged = dest.with_extension(std::process::id().to_string());
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let staged = dest.with_extension(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let compiled = PathBuf::from(format!("{}.zwc", dest.display()));
     for stale in [&staged, &compiled] {
         if let Err(error) = std::fs::remove_file(stale)
