@@ -117,9 +117,12 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
 }
 
 /// terminalEnvironment.ts `getShellIntegrationInjection`: the zsh folder is private to the user, so nobody
-/// else can put any dot  files  in it.
+/// else can put dotfiles in it.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("it is a symbolic link"));
+    }
     #[cfg(unix)]
     std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o1700))?;
     Ok(())
@@ -179,6 +182,9 @@ mod tests {
         let dir = root.join("zsh");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
+        assert!(create_private_dir(&root.join("link")).is_err());
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o777);
         create_private_dir(&dir).unwrap();
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o1700);
         std::fs::write(root.join("file"), "").unwrap();
