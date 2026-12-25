@@ -126,14 +126,16 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
 
 /// Creates `zsh_folder` and takes the write access of others from it and from the two folders above it, up to the user
 /// data: many Linux systems make new folders writable by the user's group. Whoever can write further up can replace
-/// the settings too. A link is refused, as the dotfiles would replace the ones in its target.
+/// the settings too. A link below the user data is refused: its target can be in a folder of another user.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.recursive(true).create(folder)?;
-    if std::fs::symlink_metadata(folder)?.is_symlink() {
-        return Err(std::io::Error::other("it is a symbolic link"));
+    for folder in folder.ancestors().take(2) {
+        if std::fs::symlink_metadata(folder)?.is_symlink() {
+            return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
+        }
     }
     #[cfg(unix)]
     for folder in folder.ancestors().take(3).collect::<Vec<_>>().into_iter().rev() {
@@ -147,15 +149,28 @@ pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copies a dotfile beside `dest` and renames it into place: a read-only `dest` is no obstacle, and a zsh that is
-/// starting never finds the file missing or half written.
+/// Copies a dotfile to a new file beside `dest` and renames it into place: a read-only `dest` is no obstacle, a link
+/// is never written through, and a zsh that is starting never finds the file missing or half written.
 pub fn replace_file(source: &Path, dest: &Path) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let staged = dest.with_extension(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::copy(source, &staged).and_then(|_| std::fs::rename(&staged, dest)).inspect_err(|_| {
+    let mut source = std::fs::File::open(source)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let (staged, mut file) = loop {
+        let staged = dest.with_extension(format!("{}-{}", std::process::id(), NEXT_STAGED.fetch_add(1, Ordering::Relaxed)));
+        match options.open(&staged) {
+            Ok(file) => break (staged, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    std::io::copy(&mut source, &mut file).and_then(|_| std::fs::rename(&staged, dest)).inspect_err(|_| {
         _ = std::fs::remove_file(&staged);
     })
 }
+
+static NEXT_STAGED: AtomicU64 = AtomicU64::new(0);
 
 /// `areZshBashFishLoginArgs`: `--login` or `-l`, interactive flags aside.
 fn are_login_args(args: &[String]) -> bool {
@@ -240,6 +255,32 @@ mod tests {
         std::fs::remove_dir(&folder).unwrap();
         std::os::unix::fs::symlink(&root, &folder).unwrap();
         assert!(create_zsh_folder(&folder).is_err());
+        std::fs::remove_dir_all(root.join("CachedData")).unwrap();
+        std::fs::create_dir(root.join("cache")).unwrap();
+        std::os::unix::fs::symlink(root.join("cache"), root.join("CachedData")).unwrap();
+        assert!(create_zsh_folder(&folder).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zsh_dotfile_is_not_copied_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-dotfile-link-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (source, mine, dest) = (root.join("source"), root.join("mine"), root.join(".zshrc"));
+        std::fs::write(&source, "script").unwrap();
+        std::fs::write(&mine, "mine").unwrap();
+        std::os::unix::fs::symlink(&mine, &dest).unwrap();
+        // Other tests of this process take staged names too.
+        let next = NEXT_STAGED.load(Ordering::Relaxed);
+        for staged in next..next + 64 {
+            std::os::unix::fs::symlink(&mine, dest.with_extension(format!("{}-{staged}", std::process::id()))).unwrap();
+        }
+        replace_file(&source, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "script");
+        assert_eq!(std::fs::symlink_metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -257,6 +298,7 @@ mod tests {
         for _ in 0..2 {
             replace_file(&source, &dest).unwrap();
             assert_eq!(std::fs::read_to_string(&dest).unwrap(), "script");
+            std::fs::set_permissions(&dest, std::fs::metadata(&source).unwrap().permissions()).unwrap();
         }
         assert!(replace_file(&root.join("missing"), &dest).is_err());
         assert_eq!(std::fs::read_dir(root.join("zsh")).unwrap().count(), 1, "no staged copy is left behind");
