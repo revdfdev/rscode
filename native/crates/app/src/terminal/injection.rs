@@ -120,12 +120,28 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
 /// else can put dotfiles in it.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    if !std::fs::symlink_metadata(dir)?.is_dir() {
-        return Err(std::io::Error::other("it is a symbolic link"));
-    }
     #[cfg(unix)]
-    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o1700))?;
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // The mode is set on the opened folder: a link is refused, also one put there in between.
+        let folder = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?;
+        folder.set_permissions(std::fs::Permissions::from_mode(0o1700))?;
+    }
     Ok(())
+}
+
+/// Copies a dotfile beside `dest` and renames it into place: a link at `dest` is replaced, not written through,
+/// a read-only `dest` is no obstacle, and a zsh that is starting never finds the file missing.
+pub fn replace_file(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let staged = dest.with_extension(std::process::id().to_string());
+    if let Err(error) = std::fs::remove_file(&staged)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    std::fs::copy(source, &staged).and_then(|_| std::fs::rename(&staged, dest)).inspect_err(|_| {
+        _ = std::fs::remove_file(&staged);
+    })
 }
 
 /// `areZshBashFishLoginArgs`: `--login` or `-l`, interactive flags aside.
@@ -189,6 +205,28 @@ mod tests {
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o1700);
         std::fs::write(root.join("file"), "").unwrap();
         assert!(create_private_dir(&root.join("file/zsh")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zsh_dotfile_replaces_a_link_and_a_read_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-dotfile-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (source, other, dest) = (root.join("source"), root.join("other"), root.join(".zshrc"));
+        std::fs::write(&source, "script").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::write(&other, "mine").unwrap();
+        std::os::unix::fs::symlink(&other, &dest).unwrap();
+        for _ in 0..2 {
+            replace_file(&source, &dest).unwrap();
+            assert!(std::fs::symlink_metadata(&dest).unwrap().is_file());
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "script");
+        }
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
+        assert!(replace_file(&root.join("missing"), &dest).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3, "no staged copy is left behind");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

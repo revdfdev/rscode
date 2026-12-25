@@ -359,9 +359,9 @@ impl Workbench {
         }
 
         for (source, dest) in &injection.files_to_copy {
-            let copied = dest.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(source, dest));
-            if let Err(error) = copied {
+            if let Err(error) = injection::replace_file(source, dest) {
                 eprintln!("[terminal] shell integration: copying {} failed: {error}", source.display());
+                return;
             }
         }
         launch.injected_args = Some(injection.args);
