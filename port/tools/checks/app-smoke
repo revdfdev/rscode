@@ -28,7 +28,7 @@ grep -qE "eager extensions activated: (.*, )?vscode\.git(, |$)" "$dir/log" && co
 ! grep -q "activating .* failed" "$dir/log" || code=1
 
 # Issue 160: prepare_terminal_launch reads these from the bundle. Without the zsh scripts,
-# ZDOTDIR points at a folder with no .zshrc and the user's startup files never run.
+# zsh starts without the integration.
 scripts=$APP/Contents/Resources/app/src/vs/workbench/contrib/terminal/common/scripts
 code_cli() { VSCODE_IPC_HOOK_CLI= "$APP/Contents/Resources/app/bin/code" --user-data-dir "$dir/user-data" "$@"; }
 for entry in bash:shellIntegration-bash.sh pwsh:shellIntegration.ps1 zsh:shellIntegration-rc.zsh fish:shellIntegration.fish shellIntegration-{profile,env,login}.zsh; do

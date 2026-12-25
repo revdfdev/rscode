@@ -912,6 +912,88 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
     });
 }
 
+/// ptyService.ts `serializeTerminalState` stores the launch without the arguments terminalProcess.ts injects, so a
+/// revived shell gets shell integration again (rscode#1652). Older builds stored bash with the injected ones.
+#[cfg(unix)]
+#[gpui::test]
+fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-integration-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let launches = |workbench: &Workbench| {
+        let ids = workbench.terminal_view.group_instances().concat();
+        ids.into_iter()
+            .map(|id| {
+                let launch = &workbench.terminal_view.instance(id).unwrap().launch;
+                (launch.executable.clone(), launch.args.clone(), launch.env.get("VSCODE_INJECTION").cloned())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        for (shell, args) in [("/bin/bash", vec![]), ("/bin/zsh", vec!["-l".to_owned()])] {
+            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), args, cwd: std::env::temp_dir(), ..Default::default() };
+            workbench.add_terminal(launch, None, window, cx);
+        }
+        workbench.persist_terminal_state();
+        let mut stored = workbench.stored_buffer_state().unwrap();
+        assert_eq!(stored["state"][0]["shellLaunchConfig"]["args"], serde_json::json!([]));
+        assert_eq!(stored["state"][1]["shellLaunchConfig"]["args"], serde_json::json!(["-l"]));
+        let script = app_root.join(crate::terminal::injection::SCRIPTS_DIR).join("shellIntegration-bash.sh");
+        stored["state"][0]["shellLaunchConfig"]["args"] = serde_json::json!(["--init-file", script]);
+        workbench.workspace_storage.lock().unwrap().set("terminal.integrated.bufferState", stored.to_string());
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.revive_terminals(window, cx);
+        let injected = Some("1".to_owned());
+        assert_eq!(launches(workbench), [("/bin/bash".into(), vec![], injected.clone()), ("/bin/zsh".into(), vec!["-l".to_owned()], injected)]);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A zsh whose startup files cannot be copied starts as the user configured it.
+#[cfg(unix)]
+#[gpui::test]
+fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-no-integration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        let launch = crate::terminal::ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into()], cwd: std::env::temp_dir(), nonce: "nonce".into(), ..Default::default() };
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared.injected_args, Some(vec!["-il".to_owned()]));
+        let zdotdir = dir.join("CachedData/shell-integration-zsh");
+        assert_eq!(prepared.env.get("ZDOTDIR").map(Path::new), Some(zdotdir.as_path()));
+        assert!(zdotdir.join(".zshrc").is_file());
+
+        // No scripts to copy there.
+        workbench.app_root = dir.clone();
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared, launch);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {

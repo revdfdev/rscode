@@ -256,6 +256,7 @@ impl Workbench {
             name: config["name"].as_str().map(str::to_owned),
             executable: if extension_pty { PathBuf::new() } else { executable },
             args: if extension_pty { Vec::new() } else { args },
+            injected_args: None,
             cwd,
             env,
             icon: config["icon"]["id"].as_str().map(str::to_owned),
@@ -344,18 +345,19 @@ impl Workbench {
         let scripts = self.app_root.join(injection::SCRIPTS_DIR);
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let user = std::env::var("USER").unwrap_or_default();
-        // terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
-        let zdotdir = std::env::temp_dir().join(format!("{user}-rscode-zsh"));
+        // terminalEnvironment.ts uses the temp folder all users share. Absolute, as zsh starts in the terminal's folder.
+        let zdotdir = self.user_data().join("CachedData/shell-integration-zsh");
+        let zdotdir = std::path::absolute(&zdotdir).unwrap_or(zdotdir);
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
         for (source, dest) in &injection.files_to_copy {
-            let copied = dest.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(source, dest));
+            let copied = std::fs::read(source).and_then(|script| config::service::write_user_data_file(dest, &script));
             if let Err(error) = copied {
                 eprintln!("[terminal] shell integration: copying {} failed: {error}", source.display());
+                return;
             }
         }
-        launch.args = injection.args;
+        launch.injected_args = Some(injection.args);
         launch.env.extend(injection.env);
     }
 

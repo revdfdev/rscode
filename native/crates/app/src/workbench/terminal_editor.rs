@@ -418,11 +418,16 @@ impl Workbench {
         let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == *id)?;
         let (launch, details, replay) = (&terminal["shellLaunchConfig"], &terminal["processDetails"], &terminal["replayEvent"]["events"][0]);
         let cwd = PathBuf::from(details["cwd"].as_str()?);
+        let mut args: Vec<String> = launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
+        // Builds from before rscode#1652 saved the injected arguments.
+        if args.iter().any(|arg| arg.contains(crate::terminal::injection::SCRIPTS_DIR)) {
+            args.clear();
+        }
         // A name only for a title the API gave, a freshly resolved environment.
         let launch = ShellLaunchConfig {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
-            args: launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
+            args,
             env: self.terminal_environment(&Default::default()),
             cwd,
             icon: details["icon"]["id"].as_str().map(str::to_owned),
