@@ -378,8 +378,7 @@ impl Workbench {
             let cwd = instance.cwd.clone().unwrap_or_else(|| launch.cwd.to_string_lossy().into_owned());
             state.push(json!({
                 "id": instance.id,
-                // Builds from before rscode#1652 read `args` and skip the zsh integration for the injected ones.
-                "shellLaunchConfig": { "name": launch.name, "executable": launch.executable, "args": launch.injected_args.as_ref().unwrap_or(&launch.args), "configuredArgs": launch.args },
+                "shellLaunchConfig": { "name": launch.name, "executable": launch.executable, "args": launch.args },
                 "processDetails": { "cwd": cwd, "title": instance.title(), "titleSource": title_source(instance), "icon": { "id": instance.icon() }, "color": launch.color },
                 "replayEvent": { "events": [{ "cols": instance.term.columns(), "rows": instance.term.screen_lines(), "data": instance.serialize_buffer(scrollback) }] },
                 "timestamp": timestamp,
@@ -419,11 +418,16 @@ impl Workbench {
         let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == *id)?;
         let (launch, details, replay) = (&terminal["shellLaunchConfig"], &terminal["processDetails"], &terminal["replayEvent"]["events"][0]);
         let cwd = PathBuf::from(details["cwd"].as_str()?);
+        let mut args: Vec<String> = launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
+        // Builds from before rscode#1652 saved the injected arguments.
+        if args.iter().any(|arg| arg.contains(crate::terminal::injection::SCRIPTS_DIR)) {
+            args.clear();
+        }
         // A name only for a title the API gave, a freshly resolved environment.
         let launch = ShellLaunchConfig {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
-            args: launch.get("configuredArgs").unwrap_or(&launch["args"]).as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
+            args,
             env: self.terminal_environment(&Default::default()),
             cwd,
             icon: details["icon"]["id"].as_str().map(str::to_owned),

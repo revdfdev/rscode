@@ -345,22 +345,19 @@ impl Workbench {
         let scripts = self.app_root.join(injection::SCRIPTS_DIR);
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let zdotdir = injection::zsh_folder(&self.user_data());
+        // terminalEnvironment.ts uses the temp folder all users share. Absolute, as zsh starts in the terminal's folder.
+        let zdotdir = self.user_data().join("CachedData/shell-integration-zsh");
+        let zdotdir = std::path::absolute(&zdotdir).unwrap_or(zdotdir);
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
-        launch.injected_args = Some(injection.args);
-        if !injection.files_to_copy.is_empty()
-            && let Err(error) = injection::create_zsh_folder(&zdotdir)
-        {
-            eprintln!("[terminal] shell integration: preparing {} failed: {error}", zdotdir.display());
-            return;
-        }
         for (source, dest) in &injection.files_to_copy {
-            if let Err(error) = injection::replace_file(source, dest) {
+            let copied = std::fs::read(source).and_then(|script| config::service::write_user_data_file(dest, &script));
+            if let Err(error) = copied {
                 eprintln!("[terminal] shell integration: copying {} failed: {error}", source.display());
                 return;
             }
         }
+        launch.injected_args = Some(injection.args);
         launch.env.extend(injection.env);
     }
 

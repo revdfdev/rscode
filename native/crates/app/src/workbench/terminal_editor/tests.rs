@@ -913,7 +913,7 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
 }
 
 /// ptyService.ts `serializeTerminalState` stores the launch without the arguments terminalProcess.ts injects, so a
-/// revived shell gets shell integration again (rscode#1652).
+/// revived shell gets shell integration again (rscode#1652). Older builds stored bash with the injected ones.
 #[cfg(unix)]
 #[gpui::test]
 fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
@@ -936,18 +936,21 @@ fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
             })
             .collect::<Vec<_>>()
     };
-    let expected = ["/bin/bash", "/bin/zsh"].map(|shell| (shell.into(), Vec::<String>::new(), Some("1".to_owned())));
 
     let (first, first_cx) = cx.add_window_view(new_workbench());
     let storage = first.update_in(first_cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
-        for shell in ["/bin/bash", "/bin/zsh"] {
-            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), cwd: std::env::temp_dir(), ..Default::default() };
+        for (shell, args) in [("/bin/bash", vec![]), ("/bin/zsh", vec!["-l".to_owned()])] {
+            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), args, cwd: std::env::temp_dir(), ..Default::default() };
             workbench.add_terminal(launch, None, window, cx);
         }
         workbench.persist_terminal_state();
-        let zsh = &workbench.stored_buffer_state().unwrap()["state"][1]["shellLaunchConfig"];
-        assert_eq!((&zsh["args"], &zsh["configuredArgs"]), (&serde_json::json!(["-i"]), &serde_json::json!([])));
+        let mut stored = workbench.stored_buffer_state().unwrap();
+        assert_eq!(stored["state"][0]["shellLaunchConfig"]["args"], serde_json::json!([]));
+        assert_eq!(stored["state"][1]["shellLaunchConfig"]["args"], serde_json::json!(["-l"]));
+        let script = app_root.join(crate::terminal::injection::SCRIPTS_DIR).join("shellIntegration-bash.sh");
+        stored["state"][0]["shellLaunchConfig"]["args"] = serde_json::json!(["--init-file", script]);
+        workbench.workspace_storage.lock().unwrap().set("terminal.integrated.bufferState", stored.to_string());
         workbench.workspace_storage.clone()
     });
 
@@ -956,12 +959,13 @@ fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.workspace_storage = storage;
         workbench.revive_terminals(window, cx);
-        assert_eq!(launches(workbench), expected);
+        let injected = Some("1".to_owned());
+        assert_eq!(launches(workbench), [("/bin/bash".into(), vec![], injected.clone()), ("/bin/zsh".into(), vec!["-l".to_owned()], injected)]);
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A zsh whose startup files cannot be prepared starts without the integration, with only its arguments recorded.
+/// A zsh whose startup files cannot be copied starts as the user configured it.
 #[cfg(unix)]
 #[gpui::test]
 fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
@@ -985,12 +989,7 @@ fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut
         workbench.app_root = dir.clone();
         let mut prepared = launch.clone();
         workbench.prepare_terminal_launch(&mut prepared);
-        assert_eq!(prepared, crate::terminal::ShellLaunchConfig
-            {
-                injected_args: Some(vec!["-il".into()]),
-                ..launch
-            }
-        );
+        assert_eq!(prepared, launch);
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
