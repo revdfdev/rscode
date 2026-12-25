@@ -107,7 +107,7 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
             };
             env.insert("ZDOTDIR".into(), zdotdir.to_string_lossy().into_owned());
             env.insert("USER_ZDOTDIR".into(), user_zdotdir.into());
-            for (source, dest) in [("shellIntegration-rc.zsh", ".zshrc"), ("shellIntegration-profile.zsh", ".zprofile"), ("shellIntegration-env.zsh", ".zshenv"), ("shellIntegration-login.zsh", ".zlogin")] {
+            for (source, dest) in ZSH_DOTFILES {
                 files_to_copy.push((Path::new(scripts.as_ref()).join(source), zdotdir.join(dest)));
             }
             new_args
@@ -116,6 +116,10 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
     };
     Some(Injection { args: new_args, env, files_to_copy })
 }
+
+/// The upstream scripts and the dotfiles they become in `zsh_folder`.
+const ZSH_DOTFILES: [(&str, &str); 4] =
+    [("shellIntegration-rc.zsh", ".zshrc"), ("shellIntegration-profile.zsh", ".zprofile"), ("shellIntegration-env.zsh", ".zshenv"), ("shellIntegration-login.zsh", ".zlogin")];
 
 /// The `ZDOTDIR` of an injected zsh, in RSCode's own data: nobody can change it who cannot change the settings too,
 /// where terminalProcess.ts uses the temp folder all users share. Absolute, as zsh starts in the terminal's folder.
@@ -127,7 +131,7 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
 /// Creates `zsh_folder` and takes the write access of others from the user data folder, `CachedData` and it: many Linux
 /// systems make new folders writable by the user's group. Each is locked before the one in it is looked at, so nobody
 /// can swap that one afterwards. A link below the user data and a folder of another user are refused, also for root.
-/// A zsh folder others could write to is emptied. Whoever can write above the user data can replace the settings too.
+/// A zsh folder others could write to is cleaned. Whoever can write above the user data can replace the settings too.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     // SAFETY: geteuid takes no arguments, touches no memory of ours and cannot fail.
@@ -160,15 +164,40 @@ fn create_zsh_folder_of(folder: &Path, user: u32) -> std::io::Result<()> {
             if metadata.uid() != user {
                 return Err(std::io::Error::other(format!("{} belongs to another user", folder.display())));
             }
-            if metadata.mode() & 0o022 != 0 {
-                // zsh also reads files that are not replaced, such as a compiled `.zshrc.zwc`.
-                if depth == 2 {
-                    std::fs::remove_dir_all(folder)?;
-                    builder.create(folder)?;
-                    continue;
+            if depth == 2 {
+                if metadata.mode() & 0o777 != 0o700 {
+                    // Closed to others but not 0700 until it is clean: a launch at the same time, or the next one after
+                    // a crash, cleans it too.
+                    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o711))?;
+                    clean_zsh_folder(folder)?;
+                    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
                 }
+            } else if metadata.mode() & 0o022 != 0 {
                 std::fs::set_permissions(folder, std::fs::Permissions::from_mode(metadata.mode() & !0o022))?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Removes what `replace_file` does not replace, as zsh also reads other files, such as a compiled `.zshrc.zwc`. The
+/// dotfiles and staged copies stay: they can be those of a launch at the same time, and each launch replaces all four
+/// dotfiles before its zsh starts.
+#[cfg(unix)]
+fn clean_zsh_folder(folder: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kept = name.as_encoded_bytes().ends_with(b".new") || ZSH_DOTFILES.iter().any(|(_, dotfile)| name == *dotfile);
+        let removed = entry.file_type().and_then(|kind| match kind {
+            kind if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+            kind if kind.is_file() && kept => Ok(()),
+            _ => std::fs::remove_file(entry.path()),
+        });
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error);
         }
     }
     Ok(())
@@ -183,7 +212,7 @@ pub fn replace_file(source: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let (staged, mut file) = loop {
-        let staged = dest.with_extension(format!("{}-{}", std::process::id(), NEXT_STAGED.fetch_add(1, Ordering::Relaxed)));
+        let staged = dest.with_extension(format!("{}-{}.new", std::process::id(), NEXT_STAGED.fetch_add(1, Ordering::Relaxed)));
         match options.open(&staged) {
             Ok(file) => break (staged, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -273,13 +302,19 @@ mod tests {
         let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&root).unwrap());
         assert!(create_zsh_folder_of(&folder, user + 1).is_err());
         assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o777, "another user's folder is left as it is");
-        std::fs::write(folder.join(".zshrc.zwc"), "planted").unwrap();
+        for name in [".zshrc.zwc", ".zlogout", ".zshenv", ".zshrc.1-0.new"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        std::fs::create_dir_all(folder.join(".zshrc/planted")).unwrap();
+        std::os::unix::fs::symlink(&root, folder.join(".zlogin")).unwrap();
         create_zsh_folder(&folder).unwrap();
         for (path, mode) in folders.iter().zip([0o755, 0o755, 0o700]) {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode, "{}", path.display());
         }
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
-        std::fs::remove_dir(&folder).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".zshenv", ".zshrc.1-0.new"], "only what a launch at the same time can have copied stays");
+        std::fs::remove_dir_all(&folder).unwrap();
         create_zsh_folder(&folder).unwrap();
         assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir(&folder).unwrap();
@@ -290,6 +325,36 @@ mod tests {
         std::os::unix::fs::symlink(root.join("cache"), root.join("CachedData")).unwrap();
         assert!(create_zsh_folder(&folder).is_err());
         assert_eq!(std::fs::read_dir(root.join("cache")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launches_at_the_same_time_keep_their_zsh_dotfiles() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-zsh-launches-{}", std::process::id()));
+        let folder = zsh_folder(&root);
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = root.join("source");
+        std::fs::write(&source, "script").unwrap();
+        for _ in 0..50 {
+            std::fs::write(folder.join(".zshrc.zwc"), "planted").unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let start = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| {
+                        start.wait();
+                        create_zsh_folder(&folder).unwrap();
+                        assert!(!folder.join(".zshrc.zwc").exists());
+                        for (_, dotfile) in ZSH_DOTFILES {
+                            replace_file(&source, &folder.join(dotfile)).unwrap();
+                        }
+                    });
+                }
+            });
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -306,7 +371,7 @@ mod tests {
         // Other tests of this process take staged names too.
         let next = NEXT_STAGED.load(Ordering::Relaxed);
         for staged in next..next + 64 {
-            std::os::unix::fs::symlink(&mine, dest.with_extension(format!("{}-{staged}", std::process::id()))).unwrap();
+            std::os::unix::fs::symlink(&mine, dest.with_extension(format!("{}-{staged}.new", std::process::id()))).unwrap();
         }
         replace_file(&source, &dest).unwrap();
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
