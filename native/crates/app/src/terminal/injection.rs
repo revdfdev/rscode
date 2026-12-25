@@ -128,15 +128,15 @@ pub fn zsh_folder(user_data: &Path) -> PathBuf {
 /// data: many Linux systems make new folders writable by the user's group. Whoever can write further up can replace
 /// the settings too. A link below the user data is refused: its target can be in a folder of another user.
 pub fn create_zsh_folder(folder: &Path) -> std::io::Result<()> {
+    for folder in folder.ancestors().take(2) {
+        if std::fs::symlink_metadata(folder).is_ok_and(|data| data.is_symlink()) {
+            return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
+        }
+    }
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.recursive(true).create(folder)?;
-    for folder in folder.ancestors().take(2) {
-        if std::fs::symlink_metadata(folder)?.is_symlink() {
-            return Err(std::io::Error::other(format!("{} is a symbolic link", folder.display())));
-        }
-    }
     #[cfg(unix)]
     for folder in folder.ancestors().take(3).collect::<Vec<_>>().into_iter().rev() {
         use std::os::unix::fs::PermissionsExt;
@@ -259,6 +259,7 @@ mod tests {
         std::fs::create_dir(root.join("cache")).unwrap();
         std::os::unix::fs::symlink(root.join("cache"), root.join("CachedData")).unwrap();
         assert!(create_zsh_folder(&folder).is_err());
+        assert_eq!(std::fs::read_dir(root.join("cache")).unwrap().count(), 0);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
