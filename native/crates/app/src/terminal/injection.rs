@@ -116,6 +116,15 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
     Some(Injection { args: new_args, env, files_to_copy })
 }
 
+/// terminalEnvironment.ts `getShellIntegrationInjection`: the zsh folder is private to the user, so nobody
+/// else can put any dot  files  in it.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o1700))?;
+    Ok(())
+}
+
 /// `areZshBashFishLoginArgs`: `--login` or `-l`, interactive flags aside.
 fn are_login_args(args: &[String]) -> bool {
     let rest: Vec<&String> = args.iter().filter(|arg| !["-i", "--interactive"].contains(&arg.to_lowercase().as_str())).collect();
@@ -160,6 +169,21 @@ mod tests {
         assert_eq!(login.env["VSCODE_PATH_PREFIX"], "/prefix:");
         assert_eq!(inject("/bin/bash", &["-c", "echo"]), None);
         assert_eq!(inject("/bin/csh", &[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_zsh_folder_is_private_to_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rscode-zdotdir-{}", std::process::id()));
+        let dir = root.join("zsh");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        create_private_dir(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777, 0o1700);
+        std::fs::write(root.join("file"), "").unwrap();
+        assert!(create_private_dir(&root.join("file/zsh")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

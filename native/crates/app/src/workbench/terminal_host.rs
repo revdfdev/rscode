@@ -350,6 +350,14 @@ impl Workbench {
         let zdotdir = std::env::temp_dir().join(format!("{user}-rscode-zsh"));
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
+
+        if !injection.files_to_copy.is_empty()
+            && let Err(error) = injection::create_private_dir(&zdotdir)
+        {
+            eprintln!("[terminal] shell integration: preparing {} failed: {error}", zdotdir.display());
+            return;
+        }
+
         for (source, dest) in &injection.files_to_copy {
             let copied = dest.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(source, dest));
             if let Err(error) = copied {
