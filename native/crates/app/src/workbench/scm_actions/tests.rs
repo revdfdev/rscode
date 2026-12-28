@@ -117,6 +117,24 @@ fn a_cleared_input_stays_empty_after_a_restart(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.scm.model.provider(1).unwrap().input.value, ""));
 }
 
+/// scmService.ts `onWillSaveHistory`: Quit saves the input too, not only closing the window (rscode#1956).
+#[gpui::test]
+fn quitting_saves_a_cleared_input(cx: &mut TestAppContext) {
+    let app_cx = cx.clone();
+    let (workbench, _receiver, cx) = workbench_in("scm-quit-input", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$setInputBoxValue", vec![json!(0), json!("generated message")]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx);
+    });
+    let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
+    let stored = || storage.lock().unwrap().get("scm.history").map(str::to_string).unwrap_or_default();
+    assert!(stored().contains("generated message"), "the extension's message is saved at once");
+    app_cx.quit();
+    assert!(!stored().contains("generated message"), "the cleared input is saved at quit");
+}
+
 #[gpui::test]
 fn focus_next_input_and_resource_group_cycle(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-focus-next", cx);
