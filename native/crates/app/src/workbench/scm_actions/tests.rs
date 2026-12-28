@@ -99,6 +99,24 @@ fn up_and_down_cycle_the_input_history_and_it_persists(cx: &mut TestAppContext) 
     assert!(receiver.try_iter().any(|message| message.method == "$onInputBoxValueChange" && message.args == [json!(1), json!("draft")]));
 }
 
+/// scmService.ts `onWillSaveHistory`: a message cleared by typing does not come back after a restart (rscode#1946).
+#[gpui::test]
+fn a_cleared_input_stays_empty_after_a_restart(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-cleared-input", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$setInputBoxValue", vec![json!(0), json!("generated message")]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx);
+        workbench.will_save_state();
+        // A restart reads the history from storage again.
+        workbench.scm.input_histories = Default::default();
+    });
+    request(&workbench, cx, "$unregisterSourceControl", vec![json!(0)]);
+    request(&workbench, cx, "$registerSourceControl", register(1, "/w/repo"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.scm.model.provider(1).unwrap().input.value, ""));
+}
+
 #[gpui::test]
 fn focus_next_input_and_resource_group_cycle(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-focus-next", cx);
