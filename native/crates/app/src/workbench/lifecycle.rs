@@ -139,6 +139,7 @@ impl Workbench {
         self.save_suggest_memory();
         self.save_code_lens_cache();
         self.save_pending_comments();
+        self.store_scm_input_drafts();
     }
 
     /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is

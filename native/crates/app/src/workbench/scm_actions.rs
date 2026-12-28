@@ -239,6 +239,21 @@ impl Workbench {
         self.workspace_storage.lock().unwrap().set(INPUT_HISTORY_KEY, Value::Array(raw).to_string());
     }
 
+    /// scmService.ts `onWillSaveHistory`: an input at the end of its history saves its text as the last entry.
+    pub(super) fn store_scm_input_drafts(&mut self) {
+        let inputs: Vec<(u64, String)> = self.scm.model.providers.iter().map(|provider| (provider.handle, provider.input.value.clone())).collect();
+        let mut changed = false;
+        for (handle, value) in inputs {
+            let Some(history) = self.scm_input_history(handle) else { continue };
+            if history.is_at_end() {
+                changed |= history.replace_last(&value) != value;
+            }
+        }
+        if changed {
+            self.save_scm_input_history();
+        }
+    }
+
     /// `SCMInput.setValue(value, false)` of `$setInputBoxValue`, before the model takes the value: the draft becomes
     /// the last entry and the new value the draft.
     pub(super) fn record_scm_input_value(&mut self, method: &str, args: &[Value]) {
