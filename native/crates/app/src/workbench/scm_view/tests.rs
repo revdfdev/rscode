@@ -572,11 +572,12 @@ fn the_scm_input_follows_its_font_family_setting(cx: &mut TestAppContext) {
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| (workbench.scm_input_font_family(), workbench.input_drawn_font(InputId::ScmInput).unwrap()))
     };
+    let menlo = cx.update(|window, _| crate::workbench::editor_view::font_info::resolve_family("Menlo", window).to_string());
     let (family, drawn) = font("default", cx);
     assert_eq!(family, None);
-    assert_ne!(drawn, "Menlo");
-    assert_eq!(font("Editor", cx), (Some("Menlo".into()), "Menlo".into()));
-    assert_eq!(font("Menlo", cx), (Some("Menlo".into()), "Menlo".into()));
+    assert_ne!(drawn, menlo);
+    assert_eq!(font("Editor", cx), (Some("Menlo".into()), menlo.clone()));
+    assert_eq!(font("Menlo", cx), (Some("Menlo".into()), menlo));
 }
 
 /// A window with two repositories and the first one's SCM input focused.
