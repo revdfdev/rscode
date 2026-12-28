@@ -1398,9 +1398,6 @@ impl Workbench {
             .px(px(6.))
             // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
             .text_size(px(self.scm_input_font_size()))
-            .when_some(self.scm_input_font_family(), |field, list| {
-                field.font_family(resolve_family(&list, window)).font_fallbacks(resolve_editor_fallbacks(&list, window))
-            })
             .flex()
             .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))
