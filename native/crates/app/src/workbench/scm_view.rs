@@ -9,6 +9,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDown
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_view::font_info::{EditorFontStyled as _, resolve_editor_fallbacks, resolve_family};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView, WordWrap, input_preview_wheel};
 use super::scm_tree::TreeRow;
@@ -1315,6 +1316,17 @@ impl Workbench {
         (self.scm_input_font_size() * 1.5).round()
     }
 
+    /// scmInput.ts `_getEditorFontFamily`: `editor` is `editor.fontFamily`, `None` keeps the workbench's font.
+    pub(super) fn scm_input_font_family(&self) -> Option<String> {
+        let setting = self.setting("scm.inputFontFamily");
+        let font_family = setting.as_str().unwrap_or_default().trim();
+        match font_family.to_lowercase().as_str() {
+            "default" | "" => None,
+            "editor" => Some(self.setting("editor.fontFamily").as_str().unwrap_or_default().trim().to_string()),
+            _ => Some(font_family.to_string()),
+        }
+    }
+
     /// The input box shows the active repository's input once, then keeps its own state while edited.
     pub(in crate::workbench) fn load_scm_input(&mut self) {
         let shown = self.focused_scm_provider().map(|provider| (provider.handle, provider.input.value.clone()));
@@ -1386,6 +1398,9 @@ impl Workbench {
             .px(px(6.))
             // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
             .text_size(px(self.scm_input_font_size()))
+            .when_some(self.scm_input_font_family(), |field, list| {
+                field.font_family(resolve_family(&list, window)).font_fallbacks(resolve_editor_fallbacks(&list, window))
+            })
             .flex()
             .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))

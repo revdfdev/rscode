@@ -557,6 +557,28 @@ fn the_scm_input_keeps_its_first_line_at_the_top_in_its_font_size(cx: &mut TestA
     assert_eq!(first_line(&workbench, cx), (3., 20., 2. * 30. + 4. + 2.));
 }
 
+/// scmInput.ts `_getEditorFontFamily`: the input is drawn in `scm.inputFontFamily` (rscode#1870).
+#[gpui::test]
+fn the_scm_input_follows_its_font_family_setting(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    let (workbench, cx) = wrapping_input("scm-input-font", cx);
+    cx.simulate_input("fix");
+    let font = |setting: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.update_user_setting("editor.fontFamily", json!("Menlo"));
+            workbench.update_user_setting("scm.inputFontFamily", json!(setting));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| (workbench.scm_input_font_family(), workbench.input_drawn_font(InputId::ScmInput).unwrap()))
+    };
+    let (family, drawn) = font("default", cx);
+    assert_eq!(family, None);
+    assert_ne!(drawn, "Menlo");
+    assert_eq!(font("Editor", cx), (Some("Menlo".into()), "Menlo".into()));
+    assert_eq!(font("Menlo", cx), (Some("Menlo".into()), "Menlo".into()));
+}
+
 /// A window with two repositories and the first one's SCM input focused.
 fn wrapping_input<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let (workbench, _receiver, cx) = workbench_in(name, cx);

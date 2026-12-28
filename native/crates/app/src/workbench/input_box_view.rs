@@ -1368,6 +1368,11 @@ impl Workbench {
         (text.top, text.lines.first().map_or(0., |entry| f32::from(entry.line.font_size)))
     }
 
+    /// The font family an input's text was last drawn in.
+    pub(super) fn input_drawn_font(&self, id: InputId) -> Option<String> {
+        self.input_view(id).text.borrow().cache_key.as_ref().map(|key| key.font.family.to_string())
+    }
+
     /// Number of `shape_line` calls made for an input's text lines so far.
     pub(super) fn input_shape_count(&self, id: InputId) -> usize {
         self.input_view(id).text.borrow().shape_count
