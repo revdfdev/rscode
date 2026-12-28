@@ -1355,6 +1355,7 @@ impl Workbench {
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
             workbench.save_pending_comments();
+            workbench.store_scm_input_drafts();
             workbench.persist_terminal_state();
             workbench.flush_environment_collections();
             workbench.store_editor_resolver_cache();
