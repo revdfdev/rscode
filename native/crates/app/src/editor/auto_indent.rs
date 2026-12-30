@@ -101,6 +101,9 @@ pub struct LanguageRules {
     pub word_pattern: Option<std::sync::Arc<onig::Regex>>,
     /// `word_pattern`'s JavaScript source and flags, which the snippet anchor scan reads (`wordCharacters`).
     pub word_pattern_source: Option<(String, String)>,
+    /// `wordPattern` as the configuration gives it, also when Oniguruma rejects it: the extension host compiles it as
+    /// a JavaScript RegExp itself (`$setWordDefinitions`).
+    pub configured_word_pattern: Option<(String, String)>,
 }
 
 fn is_match(regex: &onig::Regex, text: &str) -> bool {
@@ -131,8 +134,9 @@ impl LanguageRules {
         let auto_closing_pairs: Vec<(String, String)> = character_pairs.pairs.iter().map(|pair| (pair.open.clone(), pair.close.clone())).collect();
         let auto_closing_open_ends = auto_closing_pairs.iter().filter_map(|(open, _)| open.chars().last()).collect();
         let word_pattern = (!config["wordPattern"].is_null()).then(|| parse_regex(language, "wordPattern", &config["wordPattern"])).flatten().map(std::sync::Arc::new);
-        let word_pattern_source = word_pattern.as_ref().and_then(|_| crate::languages::marker_pattern(&config["wordPattern"])).map(|(pattern, flags)| (pattern.to_owned(), flags.to_owned()));
-        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, character_pairs, word_pattern, word_pattern_source }
+        let configured_word_pattern = crate::languages::marker_pattern(&config["wordPattern"]).map(|(pattern, flags)| (pattern.to_owned(), flags.to_owned()));
+        let word_pattern_source = word_pattern.as_ref().and(configured_word_pattern.clone());
+        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, character_pairs, word_pattern, word_pattern_source, configured_word_pattern }
     }
 
     /// `OnEnterSupport.onEnter`.
