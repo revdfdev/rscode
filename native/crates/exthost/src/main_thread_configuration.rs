@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use config::configuration::Overrides;
 use config::model::Change;
+use config::registry::Scope;
 use config::service::{Settings, Target};
 use serde_json::{Value, json};
 
@@ -40,8 +41,8 @@ impl MainThreadConfiguration {
 
     /// The write `$updateConfigurationOption(target, key, value, overrides, scopeToLanguage)` or
     /// `$removeConfigurationOption(target, key, overrides, scopeToLanguage)` asks for, the argument of the workbench's
-    /// `updateConfiguration`. A missing target is the workspace (`deriveConfigurationTarget` of a window with at most
-    /// one folder), and the language block is written only when asked to or when the target already sets the key inside it.
+    /// `updateConfiguration`. A missing target comes from `deriveConfigurationTarget`, and the language block is written
+    /// only when asked to or when the target already sets the key inside it.
     pub fn write_request(&self, method: &str, args: &[Arg]) -> Value {
         let arg = |index: usize| match args.get(index) {
             Some(Arg::Json(value)) => Some(value.clone()),
@@ -51,12 +52,12 @@ impl MainThreadConfiguration {
             "$updateConfigurationOption" => (arg(2), arg(3), arg(4)),
             _ => (None, arg(2), arg(3)),
         };
-        let target = arg(0).and_then(|target| target.as_u64()).and_then(Target::from_number).unwrap_or(Target::Workspace);
         let key = arg(1).and_then(|key| key.as_str().map(str::to_owned)).unwrap_or_default();
         let overrides = overrides.unwrap_or(Value::Null);
         let resource = file_path(&overrides["resource"]);
         let override_identifier = overrides["overrideIdentifier"].as_str().map(str::to_owned);
         let settings = self.settings.lock().unwrap();
+        let target = arg(0).and_then(|target| target.as_u64()).and_then(Target::from_number).unwrap_or_else(|| derive_target(&settings, &key, resource.is_some()));
         let inspected = settings.configuration.inspect(&key, &Overrides { resource: resource.as_deref(), override_identifier: override_identifier.as_deref() });
         let overridden = match target {
             Target::WorkspaceFolder => inspected.workspace_folder.override_value,
@@ -88,6 +89,14 @@ pub fn write(settings: &mut Settings, request: &Value) -> Result<Change, String>
     let identifiers: Vec<String> = request["overrideIdentifiers"].as_array().into_iter().flatten().filter_map(|identifier| identifier.as_str().map(str::to_owned)).collect();
     let resource = request["resource"].as_str().map(PathBuf::from);
     settings.update_value(request["key"].as_str().unwrap_or_default(), request.get("value"), target, resource.as_deref(), &identifiers)
+}
+
+/// `deriveConfigurationTarget`. A folder of another scheme keeps the workspace target: the port writes folder settings
+/// only to a local path.
+fn derive_target(settings: &Settings, key: &str, local_resource: bool) -> Target {
+    let in_workspace_file = settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_some());
+    let folder_scoped = settings.registry.property(key).is_some_and(|property| matches!(property.scope, Scope::Resource | Scope::LanguageOverridable));
+    if local_resource && in_workspace_file && folder_scoped { Target::WorkspaceFolder } else { Target::Workspace }
 }
 
 /// A failed write rejects with the `ConfigurationEditingError` message.
