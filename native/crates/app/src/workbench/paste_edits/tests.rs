@@ -131,7 +131,7 @@ fn paste_as_picks_an_edit_and_paste_as_text_skips_the_providers(cx: &mut TestApp
     cx.write_to_clipboard(ClipboardItem::new_string("bar".into()));
     run(&workbench, cx, "editor.action.pasteAs");
     answer(&receiver, "$providePasteEdits", json!([{ "title": "Insert Link", "kind": { "value": "markdown.link" }, "insertText": "[bar]()" }]), cx);
-    let picked = workbench.read_with(cx, |workbench, _| workbench.paste_edits.pick.as_ref().map(|(edits, _)| edits.iter().map(|edit| edit.title.clone()).collect::<Vec<_>>()));
+    let picked = workbench.read_with(cx, |workbench, _| workbench.paste_edits.pick.as_ref().map(|(edits, _, _)| edits.iter().map(|edit| edit.title.clone()).collect::<Vec<_>>()));
     assert_eq!(picked, Some(vec!["Insert Link".to_owned(), "Insert Plain Text".to_owned()]));
     workbench.update(cx, |workbench, cx| workbench.accept_paste_as_pick(0, cx));
     cx.run_until_parked();
