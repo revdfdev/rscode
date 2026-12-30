@@ -4,21 +4,23 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::menus::MenuAction;
+use crate::testing::TestResult;
 use crate::workbench::Workbench;
 
 fn add(id: &str, label: &str) -> Value {
     json!({ "op": 0, "item": { "expand": 0, "item": { "extId": id, "label": label, "tags": [], "uri": { "scheme": "file", "path": "/math.test.js" } } } })
 }
 
-fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
+fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let (sender, _host) = std::sync::mpsc::channel();
-    cx.add_window_view(|_, cx| {
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
         workbench.testing.collection.apply(&[add("c", "c"), add("c\0math", "Math"), add("c\0math\0basic", "Basic"), add("c\0math\0basic\0add", "adds numbers"), add("c\0math\0basic\0sub", "subtracts"), add("c\0other", "Other")]);
         workbench
-    })
+    });
+    (workbench, cx, host)
 }
 
 fn checked(workbench: &Workbench) -> Vec<String> {
@@ -35,7 +37,7 @@ fn checked(workbench: &Workbench) -> Vec<String> {
 /// "..." checks the stored mode and sorting, and a file root below a single controller starts collapsed.
 #[gpui::test]
 fn view_as_list_shows_the_leaves_and_the_more_menu_checks_the_mode(cx: &mut TestAppContext) {
-    let (workbench, cx) = workbench(cx);
+    let (workbench, cx, _host) = workbench(cx);
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.explorer_children(None), ["c\0math", "c\0other"]);
         assert!(!workbench.test_row_expanded("c\0math"), "a file root starts collapsed");
@@ -51,4 +53,23 @@ fn view_as_list_shows_the_leaves_and_the_more_menu_checks_the_mode(cx: &mut Test
         assert_eq!(workbench.test_ancestor_labels("c\0math\0basic\0add"), "Math \u{203a} Basic");
         assert_eq!(checked(workbench), ["View as List", "Sort by Duration"]);
     });
+}
+
+/// mainThreadTesting.ts `onResultsChanged`: Clear All Results keeps the running result, and the host disposes each
+/// finished run with its coverage.
+#[gpui::test]
+fn clear_all_results_disposes_the_finished_runs_in_the_host(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = workbench(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let finished = |id: &str| {
+            let mut result = TestResult::new(id.into(), json!({}));
+            result.mark_complete(1);
+            result
+        };
+        workbench.testing.results = vec![TestResult::new("running".into(), json!({})), finished("r1"), finished("r0")];
+        drop(workbench.execute_command("testing.clearTestResults", Vec::new(), window, cx));
+        assert_eq!(workbench.testing.results.iter().map(|result| result.id.as_str()).collect::<Vec<_>>(), ["running"]);
+    });
+    let disposed: Vec<_> = host.try_iter().filter(|message| message.method == "$disposeRun").map(|message| message.args).collect();
+    assert_eq!(disposed, [vec![json!("r1")], vec![json!("r0")]]);
 }
