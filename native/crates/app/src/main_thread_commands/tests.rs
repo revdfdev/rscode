@@ -79,3 +79,59 @@ fn an_unknown_method_of_a_routed_proxy_answers_an_error(cx: &mut TestAppContext)
     let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadStatusBar", "$bar", &[], window, cx));
     assert_eq!(answer, Err(exthost::main_thread::serialized_error("Unknown method $bar on actor MainThreadStatusBar")));
 }
+
+/// mainThreadStorage.ts: an extension's `globalState` written in one window reaches the other windows of the profile.
+/// Each takes it into its cache and its host gets `$acceptValue`, so the next `update` there keeps the new key.
+#[gpui::test]
+fn global_state_written_in_one_window_reaches_the_other_windows(cx: &mut TestAppContext) {
+    use std::sync::mpsc::Receiver;
+    use std::sync::{Arc, Mutex};
+
+    use crate::host_sync::HostMessage;
+
+    let dir = std::env::temp_dir().join(format!("rscode-global-state-windows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("state.vscdb");
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let window = |cx: &mut TestAppContext| {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let storage = Arc::new(Mutex::new(storage::Storage::open(&file)));
+        let app_root = app_root.clone();
+        let handle = cx.add_window(move |_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+            workbench.restore_profile_state(storage.clone(), storage);
+            workbench
+        });
+        (handle, receiver)
+    };
+    let ((first, first_host), (second, second_host)) = (window(cx), window(cx));
+    cx.run_until_parked();
+    let accepted = |host: &Receiver<HostMessage>| host.try_iter().filter(|message| message.method == "$acceptValue").map(|message| message.args).collect::<Vec<_>>();
+    let set_value = |shared: bool, state: &Value, cx: &mut TestAppContext| {
+        first
+            .update(cx, |workbench, window, cx| {
+                // The session thread writes the value and the workbench gets a copy of the call.
+                if shared {
+                    workbench.profile_storage.lock().unwrap().set("pub.ext", state.to_string());
+                }
+                let request = ForwardedRequest { req: 1, proxy: "MainThreadStorage", method: "$setValue".into(), args: vec![json!(shared), json!("pub.ext"), state.clone()] };
+                drop(workbench.handle_host_request(request, window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+
+    let state = json!({ "x": 1 });
+    set_value(true, &state, cx);
+    assert_eq!(accepted(&second_host), [vec![json!(true), json!("pub.ext"), json!(state.to_string())]]);
+    let cached = second.update(cx, |workbench, _, _| workbench.profile_storage.lock().unwrap().get("pub.ext").map(str::to_owned)).unwrap();
+    assert_eq!(cached, Some(state.to_string()), "the other window's cache has it too");
+    assert_eq!(accepted(&first_host), Vec::<Vec<Value>>::new(), "the window that wrote it already has it");
+
+    set_value(false, &json!({ "y": 2 }), cx);
+    assert_eq!(accepted(&second_host), Vec::<Vec<Value>>::new(), "workspaceState stays in its window");
+    // The windows still hold state.vscdb open, which Windows refuses to delete.
+    let _ = std::fs::remove_dir_all(dir);
+}
