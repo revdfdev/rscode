@@ -554,6 +554,16 @@ impl HostSync {
         self.send("ExtHostLanguages", "$acceptLanguageIds", vec![json!(languages.ids())]);
     }
 
+    /// mainThreadLanguageFeatures.ts `$setWordDefinitions`: the word pattern of each language, which
+    /// `TextDocument.getWordRangeAtPosition` uses when an extension passes no regex.
+    pub fn send_word_definitions<'a>(&self, languages: &crate::languages::Languages, ids: impl IntoIterator<Item = &'a str>) {
+        let definitions: Vec<Value> = ids.into_iter().map(|id| {
+            let (source, flags) = crate::editor::word_definition_source(languages, id);
+            json!({ "languageId": id, "regexSource": source, "regexFlags": global_word_flags(flags) })
+        }).collect();
+        self.send("ExtHostLanguageFeatures", "$setWordDefinitions", vec![Value::Array(definitions)]);
+    }
+
     /// `send` for callbacks that outlive a borrow of the workbench (a terminal's input).
     pub fn notifier(&self) -> impl Fn(&'static str, &'static str, Vec<Value>) + 'static {
         let sender = self.sender.clone();
@@ -785,6 +795,15 @@ fn detailed_reason(reason: EditReason) -> Value {
         EditReason::ApplyEdits => json!({ "source": "applyEdits" }),
         EditReason::EolChange => json!({ "source": "eolChange" }),
     }
+}
+
+/// wordHelper.ts `ensureValidWordDefinition`, which `getWordDefinition` applies before upstream sends a pattern: one
+/// without `g` gets it, and of its other flags only `i`, `m` and `u` survive.
+fn global_word_flags(flags: &str) -> String {
+    if flags.contains('g') {
+        return flags.to_owned();
+    }
+    std::iter::once('g').chain(['i', 'm', 'u'].into_iter().filter(|flag| flags.contains(*flag))).collect()
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -1260,6 +1279,30 @@ mod tests {
         let sent = drain(&receiver);
         assert_eq!((sent[0].proxy, sent[0].method), ("ExtHostLanguages", "$acceptLanguageIds"));
         assert_eq!(sent[0].args[0][0], json!("plaintext"));
+    }
+
+    /// The CSS `wordPattern` keeps `-` inside a word, so `getWordRangeAtPosition` in `background-color` has to get it
+    /// from the workbench, with the `g` that `ensureValidWordDefinition` adds.
+    #[test]
+    fn sends_the_word_pattern_of_each_language() {
+        // extensions/css/language-configuration.json
+        let css = "(#?-?\\d*\\.\\d\\w*%?)|(::?[\\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\\w-?]+%?|[@#!.])";
+        let (sender, receiver) = channel();
+        let mut languages = crate::languages::Languages::new(&[]);
+        languages.configure("css", &json!({ "wordPattern": css }));
+        HostSync::new(sender).send_word_definitions(&languages, ["css", "plaintext"]);
+        let sent = drain(&receiver);
+        assert_eq!((sent[0].proxy, sent[0].method), ("ExtHostLanguageFeatures", "$setWordDefinitions"));
+        assert_eq!(sent[0].args[0][0], json!({ "languageId": "css", "regexSource": css, "regexFlags": "g" }));
+        let default = json!({ "languageId": "plaintext", "regexSource": crate::editor::in_place_replace::DEFAULT_WORD_REGEXP_SOURCE, "regexFlags": "g" });
+        assert_eq!(sent[0].args[0][1], default, "a language without a pattern gets the default, as upstream sends it");
+    }
+
+    #[test]
+    fn a_word_pattern_without_g_gets_it_and_keeps_only_i_m_and_u() {
+        assert_eq!(global_word_flags(""), "g");
+        assert_eq!(global_word_flags("ius"), "giu");
+        assert_eq!(global_word_flags("gs"), "gs", "a global pattern is sent as it is");
     }
 
     #[test]

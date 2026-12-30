@@ -68,6 +68,7 @@ impl HostStart {
         let host = HostSync::new(WakingSender::new(sender, inbox.waker()));
         host.send_color_theme(theme);
         host.send_language_ids(languages);
+        host.send_word_definitions(languages, languages.ids().iter().map(String::as_str));
         (HostStart { inbox, messages }, host)
     }
 }
