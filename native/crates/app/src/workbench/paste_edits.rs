@@ -97,8 +97,6 @@ struct PostEditWidget {
     drop: bool,
     /// `editSessionOwner.take()`: the widget keeps the providers' lists for the edit it may switch to.
     lists: CachedLists,
-    /// Its edit is still being applied (resolved, or undone and applied for a switch), which moves the text.
-    applying: bool,
 }
 
 /// `PastePreference`.
@@ -158,16 +156,6 @@ impl Workbench {
             self.release_edits(widget.lists, widget.drop);
             cx.notify();
         }
-    }
-
-    /// postEditWidget.ts disposes the widget once the cursor or the text moves, and its lists go with it. Runs each
-    /// frame; a widget whose own edit is still being applied stays.
-    pub(super) fn release_stale_paste_widget(&mut self) {
-        if self.paste_edits.widget.as_ref().is_none_or(|widget| widget.applying) || self.paste_widget_valid() {
-            return;
-        }
-        let widget = self.paste_edits.widget.take().expect("checked above");
-        self.release_edits(widget.lists, widget.drop);
     }
 
     /// The `dispose` of a provider's paste or drop result in mainThreadLanguageFeatures.ts: the host drops the list
@@ -427,7 +415,6 @@ impl Workbench {
         if let Some(widget) = self.paste_edits.widget.as_mut()
             && let Some(editor) = self.editors.active()
         {
-            widget.applying = false;
             widget.version_id = editor.text_model().version_id;
             widget.selections = editor.selections.clone();
             // The `paste-line-suffix` decoration grows over the primary range's edit; the widget sits at its end.
@@ -441,7 +428,7 @@ impl Workbench {
     fn show_paste_widget(&mut self, edits: Vec<PasteEdit>, active: usize, ranges: Vec<(Position, Position)>, drop: bool, lists: CachedLists) {
         let editor = self.editors.active().expect("an active editor pastes");
         let (model_id, version_id, selections, position) = (editor.model_id, editor.text_model().version_id, editor.selections.clone(), editor.selection().end());
-        if let Some(replaced) = self.paste_edits.widget.replace(PostEditWidget { model_id, version_id, selections, position, ranges, edits, active, drop, lists, applying: true }) {
+        if let Some(replaced) = self.paste_edits.widget.replace(PostEditWidget { model_id, version_id, selections, position, ranges, edits, active, drop, lists }) {
             self.release_edits(replaced.lists, replaced.drop);
         }
     }
@@ -479,7 +466,6 @@ impl Workbench {
             return;
         }
         widget.active = index;
-        widget.applying = true;
         let (edit, ranges) = (widget.edits[index].clone(), widget.ranges.clone());
         drop(self.execute_command("undo", Vec::new(), window, cx));
         self.apply_paste_edit(edit, &ranges, cx);
