@@ -555,12 +555,10 @@ impl HostSync {
     }
 
     /// mainThreadLanguageFeatures.ts `$setWordDefinitions`: the word pattern of each language, which
-    /// `TextDocument.getWordRangeAtPosition` uses when an extension passes no regex. The host compiles the pattern
-    /// as the configuration gives it, so one that only Oniguruma rejects still reaches it.
+    /// `TextDocument.getWordRangeAtPosition` uses when an extension passes no regex.
     pub fn send_word_definitions<'a>(&self, languages: &crate::languages::Languages, ids: impl IntoIterator<Item = &'a str>) {
-        let default = (crate::editor::in_place_replace::DEFAULT_WORD_REGEXP_SOURCE.to_owned(), String::new());
         let definitions: Vec<Value> = ids.into_iter().map(|id| {
-            let (source, flags) = languages.rules(id).and_then(|rules| rules.configured_word_pattern.as_ref()).unwrap_or(&default);
+            let (source, flags) = crate::editor::word_definition_source(languages, id);
             json!({ "languageId": id, "regexSource": source, "regexFlags": global_word_flags(flags) })
         }).collect();
         self.send("ExtHostLanguageFeatures", "$setWordDefinitions", vec![Value::Array(definitions)]);
@@ -1298,16 +1296,6 @@ mod tests {
         assert_eq!(sent[0].args[0][0], json!({ "languageId": "css", "regexSource": css, "regexFlags": "g" }));
         let default = json!({ "languageId": "plaintext", "regexSource": crate::editor::in_place_replace::DEFAULT_WORD_REGEXP_SOURCE, "regexFlags": "g" });
         assert_eq!(sent[0].args[0][1], default, "a language without a pattern gets the default, as upstream sends it");
-    }
-
-    /// `\p{Script=Latin}` is valid in JavaScript with `u`, but Oniguruma takes only `\p{Latin}`.
-    #[test]
-    fn a_word_pattern_only_oniguruma_rejects_still_reaches_the_host() {
-        let (sender, receiver) = channel();
-        let mut languages = crate::languages::Languages::new(&[]);
-        languages.configure("latin", &json!({ "wordPattern": { "pattern": "\\p{Script=Latin}+", "flags": "u" } }));
-        HostSync::new(sender).send_word_definitions(&languages, ["latin"]);
-        assert_eq!(drain(&receiver)[0].args[0][0], json!({ "languageId": "latin", "regexSource": "\\p{Script=Latin}+", "regexFlags": "gu" }));
     }
 
     #[test]
