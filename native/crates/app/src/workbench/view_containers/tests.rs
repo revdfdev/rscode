@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
 use config::service::Settings;
+use exthost::extension_management::UserExtensions;
 use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 
@@ -326,10 +327,15 @@ fn a_container_dropped_on_the_panel_opens_focused(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("tree-view-outline-portPanes.first").is_some());
     assert!(cx.debug_bounds("tree-view-outline-portPanes.second").is_none());
 
+    // The Extensions panes are built once the installed extensions are known, as main.rs sets them at startup.
+    let user_dir = std::env::temp_dir().join(format!("code-gpui-dropped-extensions-{}", std::process::id()));
+    std::fs::create_dir_all(&user_dir).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_installed_extensions(Vec::new(), UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx));
     workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite(crate::workbench::extensions_view::VIEWLET_ID, Part::Panel, None, window, cx));
     workbench.update_in(cx, |workbench, window, _| assert!(workbench.extensions_viewlet.search_focus.is_focused(window)));
     cx.update(|window, cx| drop(window.draw(cx)));
     assert!(cx.debug_bounds("pane-header-workbench.views.extensions.installed").is_some());
+    std::fs::remove_dir_all(user_dir).unwrap();
 }
 
 /// viewsExtensionPoint.ts `viewsContainers.panel`: the container is a panel tab, not an activity bar item, its views
