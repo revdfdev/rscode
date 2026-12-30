@@ -95,6 +95,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadConsole", "$logExtensionHostMessage") | ("MainThreadErrors", "$onUnexpectedError") | ("MainThreadExtensionService", "$onExtensionActivationError") => {
             (Observed, |workbench, request, _, cx| workbench.handle_observed_request(&request, cx))
         }
+        // The session writes the value; the other windows of the profile hear of it.
+        ("MainThreadStorage", "$setValue") => (Observed, |workbench, request, _, cx| {
+            workbench.share_extension_state(&request, cx);
+            Outcome::done()
+        }),
         ("MainThreadDebugService", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_debug_request(request, window, cx)),
         ("MainThreadTesting", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_testing_request(request, window, cx)),
         ("MainThreadTerminalService" | "MainThreadTerminalShellIntegration", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_terminal_request(request, window, cx)),
@@ -402,6 +407,37 @@ impl Workbench {
 }
 
 impl Workbench {
+    /// mainThreadStorage.ts `onDidChangeValue` of `StorageScope.PROFILE`, in the other windows whose profile storage
+    /// is the same file: each takes the extension's new `globalState` into its cache, and its host gets
+    /// `$acceptValue`, so the next `update` there writes on top of it instead of over it. A removed value is not
+    /// sent, as `getExtensionStateRaw` then has no string to send.
+    fn share_extension_state(&mut self, request: &ForwardedRequest, cx: &mut Context<Self>) {
+        let state = arg(request, 2);
+        let Some(extension_id) = arg(request, 1).as_str().map(str::to_owned) else { return };
+        if arg(request, 0) != true || state.is_null() {
+            return;
+        }
+        let raw = state.to_string();
+        let storage = self.profile_storage.clone();
+        cx.defer(move |cx| {
+            let Some(path) = storage.lock().unwrap().path().map(std::path::Path::to_path_buf) else { return };
+            for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+                let _ = handle.update(cx, |workbench, _, _| {
+                    if std::sync::Arc::ptr_eq(&workbench.profile_storage, &storage) {
+                        return;
+                    }
+                    let mut other = workbench.profile_storage.lock().unwrap();
+                    if other.path() != Some(path.as_path()) {
+                        return;
+                    }
+                    other.take_written(&extension_id, raw.clone());
+                    drop(other);
+                    workbench.host.send("ExtHostStorage", "$acceptValue", vec![json!(true), json!(extension_id), json!(raw)]);
+                });
+            }
+        });
+    }
+
     /// `LanguageConfigurationService.onDidChange`: the open models of the language read its configuration again.
     fn language_configuration_changed(&mut self, language: &str, cx: &mut Context<Self>) {
         for editor in self.editors.all_editors() {

@@ -1,7 +1,7 @@
 //! mainThreadStorage.ts with the ExtensionStorageService calls it makes: each extension's `globalState` is one
 //! JSON string under its id in the global `state.vscdb`, its `workspaceState` the same in the workspace's.
-//! Left out: `$acceptValue` for shared keys another window changed (the port has one window) and the
-//! storage migration between extension ids.
+//! A shared key another window writes reaches this window's host as `$acceptValue` through the workbench
+//! (main_thread_commands.rs `share_extension_state`). Left out: the storage migration between extension ids.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
