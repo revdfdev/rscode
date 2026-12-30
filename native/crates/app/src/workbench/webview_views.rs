@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{Context, Task, Window, prelude::*};
+use gpui::{Context, Window, prelude::*};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -37,8 +37,6 @@ struct Pane {
     badge: Option<Value>,
     /// Set once `$resolveWebviewView` is sent; the webview is the panel entry with this handle.
     handle: Option<String>,
-    /// Waits for the `$resolveWebviewView` answer. Dropping it cancels the call in the host.
-    resolution: Option<Task<()>>,
     /// The body visibility the extension host last heard.
     visible: bool,
 }
@@ -114,7 +112,7 @@ impl Workbench {
             let resolved = pane.handle.is_some();
             if visible && !resolved {
                 self.resolve_webview_view(id, name, cx);
-            } else if !visible && resolved && !self.webview_view_has_pane(id, &container) {
+            } else if !visible && resolved && !self.shown_views_of(&container).contains(&id) {
                 self.dispose_webview_view(id);
             }
         }
@@ -123,22 +121,10 @@ impl Workbench {
     /// mainThreadWebviewViews.ts `webviewView.onDispose`, as viewPaneContainer.ts removes the pane of a view whose
     /// `when` turned false or that was hidden: the extension hears `$disposeWebviewView`, the webview goes, and the
     /// next show resolves a new one.
-    /// The new pane starts with the contributed name and no badge, so the old title, description and badge go too.
     fn dispose_webview_view(&mut self, id: &str) {
-        let Some(pane) = self.webview_views.panes.get_mut(id) else { return };
-        let Some(handle) = pane.handle.take() else { return };
-        *pane = Pane::default();
+        let Some(handle) = self.webview_views.panes.get_mut(id).and_then(|pane| pane.handle.take()) else { return };
         self.host.send("ExtHostWebviewViews", "$disposeWebviewView", vec![json!(handle)]);
         self.webview_panels.panels.retain(|panel| panel.handle != handle);
-    }
-
-    /// Whether the view still has a pane: it shows in the container it is in now, which a moved view keeps its
-    /// hidden state in.
-    fn webview_view_has_pane(&self, id: &'static str, container: &str) -> bool {
-        match self.movable_view(id) {
-            Some(view) => self.movable_view_shown(&view, &self.view_when_context()),
-            None => self.shown_views_of(container).contains(&id),
-        }
     }
 
     /// webviewViewPane.ts `activate`, then mainThreadWebviewViews.ts `resolve`.
@@ -158,8 +144,7 @@ impl Workbench {
         let parsed = state.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
         let title = pane.title.clone().map_or(Value::Null, Value::String);
         let answer = self.host.call_cancellable("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(id), title, parsed]);
-        let resolution = Self::watch_webview_resolution(handle, id.to_owned(), answer, cx);
-        self.webview_views.panes.get_mut(id).expect("the pane of a contributed view").resolution = Some(resolution);
+        Self::watch_webview_resolution(handle, id.to_owned(), answer, cx);
     }
 
     /// mainThreadWebviewViews.ts `dispose` as its host stops: the providers and webviews go, and each pane, which keeps its
@@ -167,10 +152,7 @@ impl Workbench {
     /// `next_handle` goes on, so a late message of the old webview never names a new one.
     pub(super) fn dispose_webview_views(&mut self) {
         self.webview_views.providers.clear();
-        self.webview_views.panes.values_mut().for_each(|pane| {
-            pane.handle = None;
-            pane.resolution = None;
-        });
+        self.webview_views.panes.values_mut().for_each(|pane| pane.handle = None);
         self.webview_panels.panels.retain(|panel| panel.scheme != WEBVIEW_VIEW_SCHEME);
     }
 

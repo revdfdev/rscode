@@ -125,10 +125,6 @@ fn a_webview_view_is_disposed_when_its_when_turns_false(cx: &mut TestAppContext)
     run("_setContext", vec![json!("test.show"), json!(true)], cx);
     run("test.web.focus", Vec::new(), cx);
     assert_eq!(messages(), [("$resolveWebviewView", first.clone(), json!("test.web"))]);
-    workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.handle_webview_views_request("$setWebviewViewTitle", &[first.clone(), json!("Old title")], window, cx));
-        drop(workbench.handle_webview_views_request("$setWebviewViewBadge", &[first.clone(), json!({ "value": 3 })], window, cx));
-    });
 
     run("workbench.action.toggleSidebarVisibility", Vec::new(), cx);
     run("workbench.action.toggleSidebarVisibility", Vec::new(), cx);
@@ -138,36 +134,9 @@ fn a_webview_view_is_disposed_when_its_when_turns_false(cx: &mut TestAppContext)
     run("_setContext", vec![json!("test.show"), json!(false)], cx);
     assert_eq!(messages(), [shown(false), ("$disposeWebviewView", first, Value::Null)]);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.len()), 0, "the webview goes with the pane");
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_view_badge("test.web").cloned()), None, "the badge goes with the pane");
 
     run("_setContext", vec![json!("test.show"), json!(true)], cx);
     run("test.web.focus", Vec::new(), cx);
     assert_eq!(messages(), [("$resolveWebviewView", json!("webview-view-2"), json!("test.web"))]);
-    let title = workbench.read_with(cx, |workbench, _| workbench.webview_views.panes["test.web"].title.clone());
-    assert_eq!(title, None, "the new pane shows the contributed name");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// viewContainerModel.ts keeps a moved view's hidden state in the container it is in now: hiding the view there
-/// removes its pane, which disposes the webview.
-#[gpui::test]
-fn a_moved_webview_view_is_disposed_when_hidden_in_its_new_container(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver, dir) = webview_view_window(cx, "moved");
-    register_provider(&workbench, cx);
-    let run = |command: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
-        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx)));
-        draw(cx);
-    };
-    run("_setContext", vec![json!("test.show"), json!(true)], cx);
-    workbench.update(cx, |workbench, cx| workbench.move_view_to_container("test.web", "workbench.view.explorer", cx));
-    run("test.web.focus", Vec::new(), cx);
-    let resolved = receiver.try_iter().filter(|message| message.method == "$resolveWebviewView").count();
-    assert_eq!(resolved, 1);
-
-    let explorer = crate::workbench::view_locations::pane_container("workbench.view.explorer").key();
-    workbench.update(cx, |workbench, cx| workbench.toggle_view_visibility(explorer, "test.web", cx));
-    draw(cx);
-    let disposed: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$disposeWebviewView").map(|message| message.args[0].clone()).collect();
-    assert_eq!(disposed, [json!("webview-view-1")]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
