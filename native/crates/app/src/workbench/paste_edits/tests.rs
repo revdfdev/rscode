@@ -79,6 +79,12 @@ fn a_paste_releases_the_edits_the_provider_cached(cx: &mut TestAppContext) {
     run(&workbench, cx, "editor.action.selectAll");
     answer(&receiver, "$providePasteEdits", link(5), cx);
     assert_eq!(released(cx), [vec![json!(5), json!(5)]], "the answers for a moved selection are dropped");
+
+    run(&workbench, cx, "editor.action.clipboardPasteAction");
+    answer(&receiver, "$providePasteEdits", link(6), cx);
+    run(&workbench, cx, "cursorLeft");
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(released(cx), [vec![json!(5), json!(6)]], "postEditWidget.ts disposes the widget once the cursor moves");
 }
 
 /// Without a provider for the clipboard's types the editor pastes as before, at once.

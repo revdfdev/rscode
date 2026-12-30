@@ -779,6 +779,7 @@ impl Render for Workbench {
         self.backup_models_changed(cx);
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
+        self.release_stale_paste_widget();
         self.send_notebook_visible_ranges();
         self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
