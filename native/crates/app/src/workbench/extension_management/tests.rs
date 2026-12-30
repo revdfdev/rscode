@@ -463,3 +463,30 @@ fn a_store_that_cannot_install_is_named_in_the_display_language() {
     // The error itself stays English, for a caller without the pack.
     assert_eq!(InstallError::NotFound(id, None).to_string(), "The extension 'a.b' cannot be installed because it was not found.");
 }
+
+/// `installExtensions` runs its tasks together, and the dependencies and pack members still install in their order.
+#[test]
+fn a_pack_downloads_together_into_jobs_in_its_order() {
+    let ids = ["a.one", "a.two", "a.three", "a.four", "a.five", "a.six"];
+    let stores = exthost::stores::test_support::product_gallery(&serve_gallery(ids.iter().map(|id| (id.to_string(), gallery_entry(id, &[], &[]))).collect()), &crate::VERSION);
+    let downloads = std::env::temp_dir().join(format!("code-download-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&downloads);
+    let packages: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let extension = stores.installable_extension(id, None, false, None).unwrap();
+            std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), exthost::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
+            (extension, exthost::stores::Operation::Install)
+        })
+        .collect();
+    let jobs = super::download_all(&stores, packages, &downloads, false).unwrap();
+    let installed: Vec<&str> = jobs
+        .iter()
+        .map(|job| match job {
+            Job::InstallGallery(_, extension) => extension.id.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(installed, ids);
+    std::fs::remove_dir_all(&downloads).unwrap();
+}
