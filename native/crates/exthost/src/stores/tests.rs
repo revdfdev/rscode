@@ -626,3 +626,13 @@ fn a_dropped_download_keeps_the_other_packages() {
     assert_eq!(downloaded(), 20 - OVERLAP);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_cached_download_that_is_not_a_package_is_downloaded_again() {
+    let root = temp("download-truncated");
+    let stores = Stores::new(vec![vscode_store("gallery", &closed_url())], VERSION);
+    let extension = GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNDEFINED, store: "gallery".into(), ..GalleryExtension::default() };
+    std::fs::write(download_location(&extension, &root).unwrap(), b"PK\x03\x04 cut short").unwrap();
+    assert!(stores.download(&extension, Operation::Install, &root, false).is_err(), "the broken file was installed");
+    std::fs::remove_dir_all(&root).unwrap();
+}
