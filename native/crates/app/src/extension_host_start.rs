@@ -10,7 +10,7 @@ use config::configuration::Overrides;
 use config::service::Settings;
 use config::workspace::{Workspace, WorkspaceFolder};
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
-use exthost::extension_management::WindowExtensions;
+use exthost::extension_management::{Installer, WindowExtensions};
 use exthost::main_thread_configuration::MainThreadConfiguration;
 use exthost::main_thread_files::MainThreadFiles;
 use exthost::main_thread_secret_state::MainThreadSecretState;
@@ -84,8 +84,9 @@ impl Workbench {
         let reply_sender = WakingSender::new(reply_sender, inbox.waker());
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
+        let installer = Installer::new(user.clone(), self.extensions_viewlet.builtins.clone(), inbox.waker());
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
-        let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions, installer };
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),

@@ -235,3 +235,22 @@ fn skips_an_invalid_extension() {
     std::fs::write(folder.join("package.json"), r#"{"name":"bad","publisher":"port","version":"1.0.0","engines":{"vscode":"^9.0.0"},"main":"x"}"#).unwrap();
     assert!(fixture.extensions.scan().unwrap().is_empty());
 }
+
+#[test]
+fn the_installer_runs_jobs_in_order_on_its_own_thread_and_wakes_the_session() {
+    let inbox = crate::Inbox::default();
+    let installer = Installer::new(UserExtensions::new(std::env::temp_dir().join("installer-none"), "1.151.0"), Vec::new(), inbox.waker());
+    installer.queue(Job::InstallFolder(PathBuf::from("/nonexistent/installer-folder")), 1);
+    installer.queue(Job::Delta(Vec::new(), vec!["a.b".into()]), 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut done = Vec::new();
+    while done.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the installer did not finish its jobs");
+        done.extend(installer.finished());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(done.iter().map(|(_, reply)| *reply).collect::<Vec<_>>(), [1, 2]);
+    assert!(done[0].0.is_err(), "a missing folder does not install");
+    assert_eq!(done[1].0.as_ref().unwrap().1, ["a.b"]);
+    assert!(matches!(inbox.receiver.try_recv(), Ok(crate::Incoming::Wake)));
+}

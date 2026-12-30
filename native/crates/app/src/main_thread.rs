@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use exthost::extension_management::WindowExtensions;
+use exthost::extension_management::{Installer, WindowExtensions};
 use exthost::main_thread::{MainThread, Path, serialized_error};
 use exthost::main_thread_files::{Providers, resource};
 use exthost::rpc::{Arg, Reply};
@@ -16,7 +16,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
-use crate::host_sync::HostMessage;
+use crate::host_sync::{ExtensionsReply, HostMessage};
 use crate::uri::Uri;
 use crate::workbench::text_model_resolver::ContentProviders;
 
@@ -55,6 +55,7 @@ pub struct WorkbenchMainThread {
     pub waiting: Vec<PendingCall>,
     pub content_providers: ContentProviders,
     pub extensions: WindowExtensions,
+    pub installer: Installer<ExtensionsReply>,
 }
 
 impl MainThread for WorkbenchMainThread {
@@ -147,13 +148,17 @@ impl MainThread for WorkbenchMainThread {
     }
 
     fn flush(&mut self, session: &mut Session) {
+        for (result, reply) in self.installer.finished() {
+            let result = result.and_then(|(to_add, to_remove)| self.extensions.apply(session, to_add, to_remove));
+            let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+        }
         for message in self.messages.try_iter() {
             if let Some(work) = message.files {
                 work.run(&mut Providers { session: &mut *session });
                 continue;
             }
             if let Some((job, reply)) = message.extensions {
-                let _ = reply.send(self.extensions.run(session, job).map_err(|error| format!("{error:#}")));
+                self.installer.queue(job, reply);
                 continue;
             }
             if (message.proxy, message.method) == ("workbench", "stopExtensionHost") {

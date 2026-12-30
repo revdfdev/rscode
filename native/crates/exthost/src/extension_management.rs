@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -20,11 +21,13 @@ use crate::session::Session;
 use crate::settings_file_system::{schema_changes, schema_contents};
 use crate::targz::Package;
 use crate::zed_manifest;
+use crate::Waker;
 use crate::zip::Archive;
 
 /// `DELETED_FOLDER_POSTFIX`.
 const DELETED_FOLDER_POSTFIX: &str = ".vsctmp";
 
+#[derive(Clone)]
 pub struct UserExtensions {
     pub folder: PathBuf,
     /// The current profile's `extensions.json`: `<folder>/extensions.json` in the default profile.
@@ -560,29 +563,12 @@ impl WindowExtensions {
     /// Runs `job` on disk, then `_deltaExtensions`: the configuration extension point, then the host.
     /// Answers the running extensions afterwards; an extension that already activated stays until a restart.
     pub fn run(&mut self, session: &mut Session, job: Job) -> anyhow::Result<Vec<ScannedExtension>> {
-        let (mut to_add, to_remove) = match job {
-            Job::InstallVsix(vsix) => {
-                let installed = self.user.install_vsix(&vsix)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::InstallGallery(vsix, gallery) => {
-                let installed = self.user.install_gallery(&vsix, &gallery)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::InstallFolder(folder) => {
-                let installed = self.user.install_folder(&folder)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::Uninstall(id) => {
-                self.user.uninstall(&id)?;
-                let builtin = self.builtins.iter().find(|builtin| builtin.id.eq_ignore_ascii_case(&id)).cloned();
-                (builtin.into_iter().collect(), vec![id])
-            }
-            Job::Delta(to_add, to_remove) => (to_add, to_remove),
-        };
+        let (to_add, to_remove) = run_on_disk(&self.user, &self.builtins, job)?;
+        self.apply(session, to_add, to_remove)
+    }
+
+    /// The part of `run` after the disk: the extensions to start and the ids to stop reach the host.
+    pub fn apply(&mut self, session: &mut Session, mut to_add: Vec<ScannedExtension>, to_remove: Vec<String>) -> anyhow::Result<Vec<ScannedExtension>> {
         self.proposed_api.update_enabled_api_proposals(&mut to_add);
         let (to_add, mut to_remove) = session.applicable_delta(&to_add, &to_remove);
         let to_add: Vec<ScannedExtension> = to_add.into_iter().cloned().collect();
@@ -610,6 +596,67 @@ impl WindowExtensions {
             session.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
         }
         Ok(self.running.clone())
+    }
+}
+
+/// The disk part of `WindowExtensions::run`: the extensions to start and the ids to stop once `job` is done.
+pub fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Job) -> anyhow::Result<(Vec<ScannedExtension>, Vec<String>)> {
+    Ok(match job {
+        Job::InstallVsix(vsix) => {
+            let installed = user.install_vsix(&vsix)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::InstallGallery(vsix, gallery) => {
+            let installed = user.install_gallery(&vsix, &gallery)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::InstallFolder(folder) => {
+            let installed = user.install_folder(&folder)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::Uninstall(id) => {
+            user.uninstall(&id)?;
+            let builtin = builtins.iter().find(|builtin| builtin.id.eq_ignore_ascii_case(&id)).cloned();
+            (builtin.into_iter().collect(), vec![id])
+        }
+        Job::Delta(to_add, to_remove) => (to_add, to_remove),
+    })
+}
+
+type DiskResult = anyhow::Result<(Vec<ScannedExtension>, Vec<String>)>;
+
+/// Runs `run_on_disk` for each job on a thread of its own, one at a time and in order, and wakes the session when one
+/// is done. The session thread keeps serving the host while a package unpacks, as upstream installs in the shared
+/// process. `R` is what answers the job.
+pub struct Installer<R> {
+    jobs: Sender<(Job, R)>,
+    done: Receiver<(DiskResult, R)>,
+}
+
+impl<R: Send + 'static> Installer<R> {
+    pub fn new(user: UserExtensions, builtins: Vec<ScannedExtension>, waker: Waker) -> Installer<R> {
+        let (jobs, queue) = channel::<(Job, R)>();
+        let (finished, done) = channel();
+        std::thread::spawn(move || {
+            for (job, reply) in queue {
+                if finished.send((run_on_disk(&user, &builtins, job), reply)).is_err() {
+                    break;
+                }
+                waker.wake();
+            }
+        });
+        Installer { jobs, done }
+    }
+
+    pub fn queue(&self, job: Job, reply: R) {
+        let _ = self.jobs.send((job, reply));
+    }
+
+    pub fn finished(&self) -> Vec<(DiskResult, R)> {
+        self.done.try_iter().collect()
     }
 }
 
