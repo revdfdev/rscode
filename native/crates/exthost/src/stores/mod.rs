@@ -1210,7 +1210,8 @@ pub fn clean_up_downloads(folder: &Path) {
     let mut outdated = Vec::new();
     for store in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         for package in std::fs::read_dir(store.path()).into_iter().flatten().flatten() {
-            let Some((id, version)) = package.file_name().to_str().and_then(parse_extension_key) else { continue };
+            let name = package.file_name();
+            let Some((id, version)) = name.to_str().and_then(parse_extension_key) else { continue };
             let Ok(modified) = package.metadata().and_then(|metadata| metadata.modified()) else { continue };
             let key = (store.file_name(), id.to_lowercase());
             if newest.get(&key).is_none_or(|(kept, ..)| version > *kept) {
