@@ -671,8 +671,17 @@ mod tests {
         let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
         let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
         write_file(fs, &pipe, b"hello").unwrap();
+        // A process another test spawns at this moment can inherit the write end until its exec, so the reader
+        // sees a writer with no data (EAGAIN) instead of the end of the pipe for a moment.
         let mut read = Vec::new();
-        reader.read_to_end(&mut read).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match reader.read_to_end(&mut read) {
+                Ok(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(err) => panic!("reading the pipe: {err}"),
+            }
+        }
         assert_eq!(read, b"hello");
         std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
