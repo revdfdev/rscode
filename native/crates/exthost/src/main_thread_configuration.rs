@@ -149,4 +149,37 @@ mod tests {
         // The user layer is empty, so nothing shadows the default.
         assert_eq!(data["userLocal"]["keys"], json!([]));
     }
+
+    /// mainThreadConfiguration.ts `deriveConfigurationTarget`.
+    #[test]
+    fn an_update_without_a_target_writes_a_resource_setting_to_its_folder_in_a_workspace_file() {
+        let package = json!({
+            "name": "test",
+            "contributes": { "configuration": { "properties": {
+                "test.resource": { "type": "number", "scope": "resource" },
+                "test.language": { "type": "number", "scope": "language-overridable" },
+                "test.window": { "type": "number", "scope": "window" },
+            } } },
+        });
+        let home = PathBuf::from("/nonexistent/derive-target");
+        let configuration = |workspace_file: Option<PathBuf>| {
+            let registry = Registry::with_extensions(&[("test.test", &package)]);
+            let workspace = config::workspace::Workspace { file: workspace_file, folders: Vec::new(), transient: false };
+            MainThreadConfiguration::new(Arc::new(Mutex::new(Settings::load(registry, home.join("User"), Some(workspace)))), false)
+        };
+        let resource = json!({ "resource": { "scheme": "file", "path": "/nonexistent/derive-target/a/file.txt" } });
+        let target = |configuration: &MainThreadConfiguration, key: &str, overrides: &Value| {
+            let args = [Arg::Undefined, Arg::Json(json!(key)), Arg::Json(json!(2)), Arg::Json(overrides.clone())];
+            configuration.write_request("$updateConfigurationOption", &args)["target"].clone()
+        };
+
+        let workspace_file = configuration(Some(home.join("two.code-workspace")));
+        assert_eq!(target(&workspace_file, "test.resource", &resource), json!(Target::WorkspaceFolder as u64));
+        assert_eq!(target(&workspace_file, "test.language", &resource), json!(Target::WorkspaceFolder as u64));
+        assert_eq!(target(&workspace_file, "test.window", &resource), json!(Target::Workspace as u64));
+        assert_eq!(target(&workspace_file, "test.resource", &Value::Null), json!(Target::Workspace as u64));
+
+        let folder = configuration(None);
+        assert_eq!(target(&folder, "test.resource", &resource), json!(Target::Workspace as u64));
+    }
 }
