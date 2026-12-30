@@ -1126,4 +1126,15 @@ mod tests {
         assert_eq!(session.results.len(), 1);
         assert!(session.unawaited.is_empty());
     }
+
+    #[test]
+    fn the_console_log_keeps_its_last_thousand_lines() {
+        let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        for index in 0..=1000 {
+            session.handle_host_request("MainThreadErrors", "$onUnexpectedError", &[Arg::Json(json!({ "message": format!("error {index}") }))]);
+        }
+        assert_eq!(session.log.console.len(), 1000);
+        assert_eq!((session.log.console.iter().next().map(String::as_str), session.log.console.iter().last().map(String::as_str)), (Some("[unexpected] error 1"), Some("[unexpected] error 1000")));
+    }
 }
