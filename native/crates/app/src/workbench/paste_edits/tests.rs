@@ -70,15 +70,16 @@ fn a_paste_releases_the_edits_the_provider_cached(cx: &mut TestAppContext) {
     run(&workbench, cx, "editor.hidePasteWidget");
     assert_eq!(released(cx), [vec![json!(5), json!(3)]]);
 
-    run(&workbench, cx, "editor.action.pasteAs");
-    answer(&receiver, "$providePasteEdits", link(4), cx);
-    workbench.update(cx, |workbench, cx| workbench.accept_paste_as_pick(0, cx));
-    assert_eq!(released(cx), [vec![json!(5), json!(4)]], "the pick is done with them once its edit applies");
-
     run(&workbench, cx, "editor.action.clipboardPasteAction");
     run(&workbench, cx, "editor.action.selectAll");
+    answer(&receiver, "$providePasteEdits", link(4), cx);
+    assert_eq!(released(cx), [vec![json!(5), json!(4)]], "the answers for a moved selection are dropped");
+
+    // Last, as its quick pick keeps the focus from the editor.
+    run(&workbench, cx, "editor.action.pasteAs");
     answer(&receiver, "$providePasteEdits", link(5), cx);
-    assert_eq!(released(cx), [vec![json!(5), json!(5)]], "the answers for a moved selection are dropped");
+    workbench.update(cx, |workbench, cx| workbench.accept_paste_as_pick(0, cx));
+    assert_eq!(released(cx), [vec![json!(5), json!(5)]], "the pick is done with them once its edit applies");
 }
 
 /// Without a provider for the clipboard's types the editor pastes as before, at once.
