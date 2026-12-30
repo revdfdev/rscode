@@ -410,6 +410,7 @@ impl Workbench {
                 document.read_language_configuration(&self.languages);
             }
         }
+        self.host.send_word_definitions(&self.languages, [language]);
         cx.notify();
     }
 }

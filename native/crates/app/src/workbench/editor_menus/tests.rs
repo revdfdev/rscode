@@ -179,7 +179,7 @@ fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext)
 }
 
 /// multiEditorTabsControl.ts: a double click on the tabs container itself opens a pinned untitled editor after the last
-/// tab (rscode#908); one on a tab only pins it.
+/// tab (rscode#908); one on a tab opens nothing (it pins a preview, or toggles the group sizes, rscode#2027).
 #[gpui::test]
 fn a_double_click_on_the_tab_bar_opens_an_untitled_editor_at_its_end(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-bar-double-click", &["a.txt", "b.txt"], cx);

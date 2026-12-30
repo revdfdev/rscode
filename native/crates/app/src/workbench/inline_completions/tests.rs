@@ -884,3 +884,22 @@ fn the_chars_around_the_ghost_text_and_the_empty_area_after_it_anchor_the_hover(
         assert_eq!(workbench.inline_completions_empty_area_anchor(editor, 1), None);
     });
 }
+
+/// #1718: a ghost text kept for another model (line 351 of a longer file) must not index the active document of 30
+/// lines while a key press builds the key context, and does not count as visible there.
+#[gpui::test]
+fn a_ghost_text_of_another_model_does_not_reach_past_the_active_document(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "inline-ghost-other-model", &"line\n".repeat(30));
+    let ghost = GhostText { line: 351, parts: vec![crate::ghost_text::GhostTextPart { column: 0, text: "x".into(), preview: false }] };
+    let visible = |model_id: Option<u32>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            workbench.inline_completions.model_id = model_id;
+            workbench.inline_completions.ghosts = vec![ghost.clone()];
+            workbench.key_context(window)["inlineSuggestionVisible"].clone()
+        })
+    };
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    assert_eq!(visible(Some(active + 1), cx), json!(false));
+    // A stale line of the active model itself is not read either.
+    assert_eq!(visible(Some(active), cx), json!(false));
+}

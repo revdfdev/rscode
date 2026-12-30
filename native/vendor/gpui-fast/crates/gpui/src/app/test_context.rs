@@ -411,6 +411,11 @@ impl TestAppContext {
         self.test_platform.read_from_clipboard()
     }
 
+    /// Counts clipboard reads on this test platform, including reads of an empty clipboard.
+    pub fn clipboard_read_count(&self) -> usize {
+        self.test_platform.clipboard_read_count.get()
+    }
+
     /// Simulates choosing a File in the platform's "Open" dialog.
     pub fn simulate_new_path_selection(
         &self,

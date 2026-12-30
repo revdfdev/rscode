@@ -8,6 +8,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # The release workflows push these two with a deploy key, and unlike github.token's its pushes start workflows.
+    paths-ignore: [nix/release.json, .github/ISSUE_TEMPLATE/bug_report.yml]
   pull_request:
   workflow_dispatch:
 

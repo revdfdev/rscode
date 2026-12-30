@@ -739,7 +739,7 @@ impl Workbench {
     /// `scm.diffDecorationsGutterWidth` wide (striped per `scm.diffDecorationsGutterPattern`) for added and modified
     /// lines, a 4px triangle on the line's bottom edge for deleted ones, in the secondary colors for a secondary quick
     /// diff. With `scm.diffDecorationsGutterAction` `diff` a glyph is a pointer that opens the change's peek, and on
-    /// hover its `:before` grows 6px to the left.
+    /// hover its `:before` grows to 6px wide as a deletion's triangle shrinks away.
     pub(super) fn quick_diff_glyph(&self, editor: &OpenEditor, index: usize, metrics: EditorMetrics, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let setting = self.setting("scm.diffDecorations");
         if !matches!(setting.as_str(), Some("all" | "gutter") | None) {
@@ -762,19 +762,32 @@ impl Workbench {
         let opacity = if self.setting("scm.diffDecorationsGutterVisibility") == json!("hover") { self.fold_controls.opacity(std::time::Instant::now()) } else { 1. };
         let action = self.setting("scm.diffDecorationsGutterAction") != json!("none");
         let key = (editor.model_id, index);
-        // quickDiffWidget.ts: the hovered glyph's `:before` grows from 0 to 6px wide, `left` from -2px to -6px, 80ms linear.
-        let hover = toggle(&self.quick_diffs.glyph_widths, key, action && self.quick_diffs.hovered_glyph == Some(key), std::time::Duration::from_millis(80), |x| x, !self.is_motion_reduced());
-        let width = self.setting("scm.diffDecorationsGutterWidth").as_f64().filter(|width| *width > 0. && *width <= 5.).unwrap_or(3.) as f32;
+        let hovered = action && self.quick_diffs.hovered_glyph == Some(key);
+        let hover = toggle(&self.quick_diffs.glyph_widths, key, hovered, std::time::Duration::from_millis(80), |x| x, !self.is_motion_reduced());
+        let grown = hover.map_or(0., |(grown, _)| grown);
+        let width = gutter_width(self.setting("scm.diffDecorationsGutterWidth").as_f64());
+        // The browser hit-tests :before as part of the glyph. Include each provider's bar as it grows.
+        let mut hit = 0.0_f32..width;
+        let mut hover_bar = |bounds: Bounds<f32>| {
+            hit.start = hit.start.min(bounds.left());
+            hit.end = hit.end.max(bounds.right());
+            div().absolute().top(px(bounds.top())).h(px(bounds.size.height)).left(px(bounds.left())).w(px(bounds.size.width))
+        };
         let pattern = self.setting("scm.diffDecorationsGutterPattern");
         let gutter_background = self.color("editorGutter.background");
-        let mut lane = div().absolute().top_0().left(px(left)).h(px(metrics.line_height)).w(px(width)).opacity(opacity);
+        let mut lane = div().absolute().top_0().h(px(metrics.line_height)).w(px(width)).opacity(opacity);
         let mut tooltip = std::borrow::Cow::Borrowed("");
         for (change, primary) in decorations {
-            let glyph = match change.kind {
+            match change.kind {
                 ChangeKind::Delete => {
                     tooltip = crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/quickDiffDecorator#diffDeleted"), "Removed lines");
                     let color = self.color(if primary { "editorGutter.deletedBackground" } else { "editorGutter.deletedSecondaryBackground" });
-                    div().absolute().left_0().top(px(deleted_glyph_top(&change, metrics.line_height))).child(deleted_triangle(color))
+                    if let Some(bounds) = deleted_hover_bounds(&change, metrics.line_height, grown, hovered) {
+                        lane = lane.child(hover_bar(bounds).bg(color));
+                    }
+                    if grown < 1. {
+                        lane = lane.child(div().absolute().left_0().top(px(deleted_glyph_top(&change, metrics.line_height))).child(deleted_triangle(color, 1. - grown)));
+                    }
                 }
                 kind => {
                     let added = kind == ChangeKind::Add;
@@ -787,18 +800,34 @@ impl Workbench {
                     };
                     let color = self.color(key);
                     let striped = pattern[if added { "added" } else { "modified" }] == true;
+                    // Clip each fill independently so the base bar cannot clip its wider :before.
                     let bar = |bar: Div| match striped {
-                        true => bar.child(stripes(color, gutter_background, width, primary)),
+                        true => bar.overflow_hidden().child(stripes(color, gutter_background, width, primary)),
                         false => bar.bg(color),
                     };
-                    // `.pattern:before` sits 3px right of where a solid glyph's does.
-                    let hover_left = if striped { -3. } else { -6. };
-                    let hover_bar = hover.map(|(grown, _)| bar(div().absolute().top_0().h_full().left(px(hover_left + 4. * (1. - grown))).w(px(6. * grown)).overflow_hidden()));
-                    bar(div().absolute().inset_0().overflow_hidden()).children(hover_bar)
+                    lane = lane.child(bar(div().absolute().inset_0()));
+                    if grown > 0. {
+                        // quickDiffWidget.ts: left moves from -2px to -6px relative to the border or pattern offset.
+                        let offset = if striped { 3. } else { width };
+                        let bounds = Bounds::new(point(offset - 2. - 4. * grown, 0.), size(6. * grown, metrics.line_height));
+                        let mut expanded = bar(hover_bar(bounds));
+                        if striped {
+                            // stripes paints whole pixel columns. Bound repeats even for subpixel gutter widths.
+                            let stride = width.max(1.);
+                            for tile in 1..(bounds.size.width / stride).ceil() as usize {
+                                expanded = expanded.child(stripes(color, gutter_background, width, primary).left(px(tile as f32 * stride)));
+                            }
+                        }
+                        lane = lane.child(expanded);
+                    }
                 }
-            };
-            lane = lane.child(glyph);
+            }
         }
+        // Keep the artwork at its original position inside the wider mouse target.
+        if hit.start < 0. || hit.end > width {
+            lane = div().absolute().top_0().h(px(metrics.line_height)).w(px(hit.end - hit.start)).child(lane.left(px(-hit.start)));
+        }
+        let lane = lane.left(px(left + hit.start)).debug_selector(move || format!("quick-diff-glyph-{index}"));
         let lane = lane.id(("quick-diff-glyph", index)).when(hover.is_some_and(|(_, moving)| moving), |lane| lane.child(next_frame())).child(self.hover_target(gpui::SharedString::from(format!("quick-diff-glyph-hover-{index}")), crate::workbench::hover::HoverContent::Text(tooltip.into()), crate::workbench::hover::HoverOptions::mouse()));
         if !action {
             return Some(lane);
@@ -853,6 +882,21 @@ impl Workbench {
     }
 }
 
+/// quickDiffDecorator.ts onDidChangeDiffWidthConfiguration accepts positive fractions too.
+fn gutter_width(configured: Option<f64>) -> f32 {
+    configured.filter(|width| *width > 0. && *width <= 5.).unwrap_or(3.) as f32
+}
+
+/// dirtydiffDecorator.css transitions only height on `.dirty-diff-deleted:before`. Width returns to zero on leave.
+fn deleted_hover_bounds(change: &QuickDiffChange, line_height: f32, grown: f32, hovered: bool) -> Option<Bounds<f32>> {
+    if !hovered || grown <= 0. {
+        return None;
+    }
+    let height = line_height * grown;
+    let top = if change.start == 0 { 0. } else { line_height - height };
+    Some(Bounds::new(point(-3., top), size(6., height)))
+}
+
 /// `.dirty-diff-deleted:after` sits on the line's bottom edge; `.top`, for lines deleted at the start of the file,
 /// on the top edge of line 1.
 fn deleted_glyph_top(change: &QuickDiffChange, line_height: f32) -> f32 {
@@ -861,13 +905,13 @@ fn deleted_glyph_top(change: &QuickDiffChange, line_height: f32) -> f32 {
 
 /// `.dirty-diff-deleted:after`: 4px transparent top and bottom borders around a 4px left border, drawn as the
 /// right-pointing triangle they make, one 1px column per step.
-fn deleted_triangle(color: Rgba) -> Div {
-    div().flex().items_center().h(px(8.)).children((0..4).map(move |column| div().w(px(1.)).h(px(8. - 2. * column as f32)).bg(color)))
+fn deleted_triangle(color: Rgba, scale: f32) -> Div {
+    div().flex().items_center().h(px(8.)).children((0..4).map(move |column| div().w(px(1.)).h(px((8. - 2. * column as f32) * scale)).bg(color)))
 }
 
 /// `.dirty-diff-*.pattern`: a `width` square tile of a 45 degree `linear-gradient` (-45deg for a primary quick diff),
 /// the color on its first and third quarters and the gutter background between, repeated down the line.
-pub(in crate::workbench) fn stripes(color: Rgba, background: Rgba, width: f32, primary: bool) -> impl IntoElement {
+pub(in crate::workbench) fn stripes(color: Rgba, background: Rgba, width: f32, primary: bool) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -917,6 +961,46 @@ mod tests {
                 change(ChangeKind::Delete, (5, 0), (5, 5), 0, (6, 6)),
             ]
         );
+    }
+
+    #[test]
+    fn quick_diff_gutter_width_preserves_positive_fractions() {
+        assert_eq!(gutter_width(Some(0.5)), 0.5);
+        assert_eq!(gutter_width(Some(5.)), 5.);
+        for width in [None, Some(f64::NAN), Some(-1.), Some(0.), Some(5.1)] {
+            assert_eq!(gutter_width(width), 3.);
+        }
+    }
+
+    #[test]
+    fn quick_diff_deletion_hover_grows_from_the_deleted_edge() {
+        let changes = line_changes(&diff::compute_diff(&lines("x\na\nb\nc"), &lines("a\nb"), quick_diff_options(false)), 0);
+        assert_eq!(deleted_hover_bounds(&changes[0], 20., 0.5, true), Some(Bounds::new(point(-3., 0.), size(6., 10.))));
+        assert_eq!(deleted_hover_bounds(&changes[1], 20., 0.5, true), Some(Bounds::new(point(-3., 10.), size(6., 10.))));
+        assert_eq!(deleted_hover_bounds(&changes[1], 20., 0.5, false), None);
+    }
+
+    /// dirtydiffDecorator.css: halfway through the hover, the triangle is still centered on the top edge of line 1.
+    #[gpui::test]
+    fn quick_diff_deleted_triangle_shrinks_around_the_first_line_edge(cx: &mut gpui::TestAppContext) {
+        struct FirstLine;
+        impl gpui::Render for FirstLine {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let deletion = change(ChangeKind::Delete, (0, 0), (1, 1), 0, (1, 1));
+                let top = 12. + deleted_glyph_top(&deletion, 20.);
+                div().size_full().child(deleted_triangle(gpui::rgb(0xff0000), 0.5).absolute().top(px(top)))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| FirstLine);
+        cx.simulate_scale_factor_change(2.);
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let red = gpui::Hsla::from(gpui::rgb(0xff0000));
+            let mut columns: Vec<_> = window.painted_quads().into_iter().filter(|q| q.background == red.into()).map(|q| q.bounds).collect();
+            columns.sort_by_key(|bounds| bounds.left());
+            let expected = [4., 3., 2., 1.].map(|h| Bounds::new(point(px(4. - h), px(12. - h / 2.)), size(px(1.), px(h))).scale(window.scale_factor()));
+            assert_eq!(columns, expected);
+        });
     }
 
     /// quickDiffDecorator.ts (#349832): lines deleted at the start of the file show at the top of line 1.

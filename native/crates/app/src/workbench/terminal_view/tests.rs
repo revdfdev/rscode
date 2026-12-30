@@ -81,6 +81,18 @@ fn a_tab_row_is_inset_and_its_label_is_one_line_of_text(cx: &mut gpui::TestAppCo
     assert_eq!(icon.origin.x, prefix.right());
 }
 
+/// terminalConfigurationService.test.ts `lineHeight 0` and `lineHeight 2`.
+#[test]
+fn terminal_line_height_distinguishes_the_default_from_the_minimum() {
+    let default = if cfg!(target_os = "linux") { 1.1 } else { 1. };
+    for value in [None, Some(0.), Some(f64::NAN), Some(f64::INFINITY), Some(f64::MAX)] {
+        assert_eq!(super::terminal_line_height(value), default, "{value:?}");
+    }
+    for (value, expected) in [(-1., 1.), (0.5, 1.), (1., 1.), (1.5, 1.5), (2., 2.)] {
+        assert_eq!(super::terminal_line_height(Some(value)), expected, "{value}");
+    }
+}
+
 /// The quiet-fail ui-pair: a 710px panel fits 97 columns in the reference, Menlo 12 at 2x taking 14 device pixels.
 #[test]
 fn columns_divide_by_the_rendered_cell_not_the_advance() {
@@ -126,6 +138,43 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     });
     cx.run_until_parked();
     (workbench, cx)
+}
+
+pub(in crate::workbench) fn workbench_with_extension_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    (workbench, id, cx)
+}
+
+#[gpui::test]
+fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = workbench_with_extension_terminal(cx);
+    let grid = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let instance = workbench.terminal_view.instance(id).unwrap();
+        (instance.cell_size.1, instance.term.screen_lines())
+    });
+    let default = grid(cx);
+    for height in [2, 0] {
+        workbench.update(cx, |workbench, cx| {
+            let mut user = config::model::ConfigurationModel::default();
+            user.set_value("terminal.integrated.lineHeight", serde_json::json!(height));
+            workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (cell_height, rows) = grid(cx);
+        if height == 2 {
+            assert!(cell_height > default.0 && rows < default.1);
+        } else {
+            assert_eq!((cell_height, rows), default);
+        }
+    }
 }
 
 /// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.

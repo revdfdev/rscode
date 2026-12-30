@@ -805,6 +805,7 @@ impl Render for Workbench {
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let native_menu_bar = self.native_menu_bar(window, cx);
+        let native_menu_bar_height = if native_menu_bar.is_some() { menubar::NATIVE_MENU_BAR_HEIGHT } else { 0. };
         let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
         let grid = div()
             .absolute()
@@ -817,7 +818,7 @@ impl Render for Workbench {
             .children(native_menu_bar)
             .children(title_bar)
             .children(self.banner_part(window, cx))
-            .child(self.middle_section(viewport, window, cx))
+            .child(self.middle_section(viewport, native_menu_bar_height, window, cx))
             .children(status_bar);
         self.cancel_hidden_panel_selection();
         let modal_editor = self.modal_group_widget(window, cx);

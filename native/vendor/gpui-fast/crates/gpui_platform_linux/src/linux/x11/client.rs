@@ -3079,6 +3079,17 @@ mod tests {
     }
 
     #[test]
+    fn dead_acute_does_not_type_the_us_bracket() {
+        let keymap = test_keymap("br");
+        let keycode = keymap.key_by_name("AD11").unwrap();
+        let state = xkbc::State::new(&keymap);
+        for modifiers in [gpui::Modifiers::default(), gpui::Modifiers::control()] {
+            let key = keystroke_from_xkb(&state, modifiers, keycode);
+            assert_eq!((key.key.as_str(), key.key_char), ("dead_acute", None));
+        }
+    }
+
+    #[test]
     fn key_event_state_uses_event_modifiers_without_mutating_server_state() {
         let keymap = test_keymap("us");
         let server_state = xkbc::State::new(&keymap);

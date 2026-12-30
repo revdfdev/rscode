@@ -53,6 +53,11 @@ impl StackFrame {
         self.source["path"].as_str().filter(|path| reference <= 0 && std::path::Path::new(path).has_root())
     }
 
+    /// Match the editor's file even when `fsPath` lowercases the Windows drive letter.
+    pub fn is_in(&self, document: &crate::editor::TextDocument) -> bool {
+        self.path().is_some_and(|path| document.is("file", path.as_ref()))
+    }
+
     /// `Source.name`, else the path's last segment.
     pub fn source_name(&self) -> String {
         match self.source["name"].as_str() {

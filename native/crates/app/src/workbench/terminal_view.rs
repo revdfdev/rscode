@@ -7,7 +7,7 @@ mod ime;
 mod pty_turn;
 mod tabs_sash;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -485,6 +485,14 @@ impl TerminalView {
                 "singleGroup" => self.groups.len() > 1,
                 _ => false,
             }
+    }
+}
+
+/// terminalConfigurationService.ts `getFont`: zero selects the platform default, not the minimum.
+fn terminal_line_height(value: Option<f64>) -> f32 {
+    match value {
+        Some(height) if height != 0. && (height as f32).is_finite() => (height as f32).max(1.),
+        _ => config::registry::DEFAULT_TERMINAL_LINE_HEIGHT as f32,
     }
 }
 
@@ -2570,6 +2578,10 @@ impl Workbench {
         self.sync_terminals_to_host();
     }
 
+    pub(super) fn configured_terminal_line_height(&self) -> f32 {
+        terminal_line_height(self.setting("terminal.integrated.lineHeight").as_f64())
+    }
+
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
         let family = match self.setting("terminal.integrated.fontFamily") {
@@ -2578,7 +2590,7 @@ impl Workbench {
         };
         let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
-        let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
+        let line_height = self.configured_terminal_line_height();
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {
             Value::String(name) if name == "normal" => FontWeight::NORMAL,

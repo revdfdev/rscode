@@ -884,6 +884,7 @@ impl OpenEditor {
         // cursor.ts: a model change the cursor did not make resets the previous edit type.
         self.text_model_mut().history.last_kind = EditKind::Other;
         self.after_text_change(selections);
+        self.unfold_at_hidden_cursors();
         ContentChanged { model: self.model.clone(), changes, version_id: self.text_model().version_id, is_undoing, is_redoing: !is_undoing, reason: EditReason::ApplyEdits, was_dirty }
     }
 
@@ -1039,6 +1040,7 @@ impl OpenEditor {
         }
         drop(model);
         self.after_text_change(selections);
+        self.unfold_at_hidden_cursors();
         self.set_after_cursor_state();
         Some(change)
     }
@@ -1085,6 +1087,7 @@ impl OpenEditor {
         };
         drop(model);
         self.after_text_change(selections);
+        self.unfold_at_hidden_cursors();
         self.set_after_cursor_state();
         Some(change)
     }
@@ -1124,7 +1127,9 @@ impl OpenEditor {
         }
         let selections = selections_after(&edits, &self.selections);
         let replaces = edits.into_iter().flat_map(|edit| edit.replaces).collect();
-        self.apply(replaces, selections, reason)
+        let change = self.apply(replaces, selections, reason)?;
+        self.unfold_at_hidden_cursors();
+        Some(change)
     }
 
     /// Applies the replaces end to beginning, so each range still holds, as one model change event
@@ -1192,6 +1197,11 @@ impl OpenEditor {
         }
     }
 
+    /// Whether another editor of the shared model edited it since this editor last synced its view state.
+    pub fn needs_model_sync(&self) -> bool {
+        self.seen_version != self.model.borrow().version_id
+    }
+
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
     /// (`_onModelContentChanged`), or clamp to the text when the log no longer reaches back. The folding regions
     /// move with the edits and wait for the update Delayer (`folding_stale`); without the log they are computed again.
@@ -1253,7 +1263,10 @@ impl OpenEditor {
         self.adjust_selections_to_folds();
     }
 
-    /// Word highlights stop while the text changes: wordHighlighter.ts ignores non-explicit cursor changes.
+    /// Word highlights stop while the text changes: wordHighlighter.ts ignores non-explicit cursor changes. The caller
+    /// calls `unfold_at_hidden_cursors` once the selections are the final ones: folding.ts `triggerFoldingModelChanged`
+    /// unfolds the regions a cursor moved into, and computes them again in its update Delayer (workbench
+    /// `trigger_folding_model_changed`).
     fn after_text_change(&mut self, selections: Vec<Selection>) {
         self.selections = selections;
         self.cursor_changed = true;
@@ -1270,8 +1283,6 @@ impl OpenEditor {
         drop(model);
         let version = self.text_model().version_id;
         self.seen_version = version;
-        // folding.ts computes the regions again in its update Delayer (workbench `trigger_folding_model_changed`).
-        self.adjust_selections_to_folds();
     }
 
     /// Replaces `start..end` with `text` in the lines and describes it in the text before it.

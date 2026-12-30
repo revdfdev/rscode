@@ -755,6 +755,9 @@ impl Workbench {
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
         // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
+        // multiEditorTabsControl.ts redrawTabLabel: number within the group, including tabs on the pinned row.
+        let name = self.editor_name(editor);
+        let name = if !compact && self.setting("workbench.editor.showTabIndex") == true { format!("{}: {name}", index + 1) } else { name };
         let label = div()
             .mt(px(content_top))
             .h(px(24.))
@@ -771,13 +774,12 @@ impl Workbench {
                 // Chrome's `text-overflow: ellipsis` keeps the first character and clips the ellipsis after it, where
                 // GPUI would draw the ellipsis alone; with no room at all the name is clipped away.
                 Some(_) => {
-                    let name = self.editor_name(editor);
                     let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
                     let rest = div().min_w_0().overflow_hidden().text_ellipsis().child(rest.to_string());
                     label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().flex().child(div().flex_none().child(first.to_string())).child(rest))
                 }
                 // Clip only the painted name. Keep the editor's full name for the tab and screen reader.
-                None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(self.editor_name(editor))),
+                None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(name)),
             })
             // multiEditorTabsControl.ts `redrawTabLabel`: a compact sticky tab shows its icon alone, without a description.
             .children((!compact).then(|| self.untitled_description(editor).or_else(|| self.tab_description(model_id))).flatten().map(|description| {
@@ -895,7 +897,19 @@ impl Workbench {
                 if event.click_count() == 2 {
                     // multiEditorTabsControl.ts: the tab stops its double click, which the tabs container takes for a new editor.
                     cx.stop_propagation();
-                    workbench.editors.pin(index);
+                    // multiEditorTabsControl.ts: a double click pins a preview editor; on a pinned one it toggles the
+                    // group sizes per `workbench.editor.doubleClickTabToToggleEditorGroupSizes` (editor.ts: expand by
+                    // default, an unknown value falls back to it). The press already focused this group, so the toggle
+                    // commands act on it (editorPart.ts `toggleExpandGroup`/`toggleMaximizeGroup`).
+                    if workbench.editors.editors[index].preview {
+                        workbench.editors.pin(index);
+                    } else {
+                        match workbench.setting("workbench.editor.doubleClickTabToToggleEditorGroupSizes").as_str() {
+                            Some("off") => {}
+                            Some("maximize") => drop(workbench.execute_command("workbench.action.toggleMaximizeEditorGroup", vec![], window, cx)),
+                            _ => drop(workbench.execute_command("workbench.action.toggleEditorWidths", vec![], window, cx)),
+                        }
+                    }
                 }
                 workbench.editors_changed(cx);
             }))
@@ -1806,7 +1820,7 @@ impl Workbench {
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                    .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
+                    .children(self.code_lens_widgets(editor, margin_shift + metrics.content_left(), metrics.char_width, cx))
                     .children(self.rename_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.suggest_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.find_options_widget(minimap_width, cx))

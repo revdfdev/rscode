@@ -33,7 +33,7 @@ use crate::recently_opened;
 use crate::update::State;
 
 /// GTK 3 Adwaita's `menubar > menuitem`: a 16px minimum height and 4px of padding above and below.
-const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
+pub(super) const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
 const APP_ICON_WIDTH: f32 = 35.;
 /// The glass button's room after the menu bar: its 4px margin, 2×5px padding and 16px icon.
 const GLASS_BUTTON_WIDTH: f32 = 30.;

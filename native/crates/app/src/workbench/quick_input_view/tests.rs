@@ -11,6 +11,35 @@ use crate::workbench::Workbench;
 use storage::Storage;
 
 #[gpui::test]
+fn only_paste_reads_the_clipboard_in_quick_open(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.quickOpen", vec![], window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("needle");
+
+    let reads = cx.clipboard_read_count();
+    for (command, value, extra_reads) in [
+        ("editor.action.selectAll", "needle", 0),
+        ("editor.action.clipboardCopyAction", "needle", 0),
+        ("editor.action.clipboardCutAction", "", 0),
+        ("undo", "needle", 0),
+        ("redo", "", 0),
+        ("editor.action.clipboardPasteAction", "needle", 1),
+    ] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(matches!(workbench.execute_command(command, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{command}");
+            assert_eq!(workbench.quick_inputs.current().unwrap().input_box.value, value, "{command}");
+        });
+        assert_eq!(cx.clipboard_read_count(), reads + extra_reads, "{command}");
+    }
+}
+
+#[gpui::test]
 fn dragging_the_header_moves_the_quick_input_and_a_double_click_puts_it_back(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

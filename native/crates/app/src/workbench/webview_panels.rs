@@ -1124,7 +1124,24 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
     let code = data["code"].as_str().unwrap_or_default();
     let key = data["key"].as_str()?;
     let key = if let Some(letter) = code.strip_prefix("Key") {
-        letter.to_ascii_lowercase()
+        // `code` names the key of a US layout. `keyCode` follows the layout, also a Cyrillic one, whose `key` is no
+        // Latin letter. So does a key that types punctuation, as AZERTY's `,` on `KeyM`: with Shift its `key` is `?`,
+        // but it stays the comma key.
+        match data["keyCode"].as_u64().unwrap_or_default() {
+            key_code @ 65..=90 => char::from(key_code as u8).to_ascii_lowercase().to_string(),
+            186 => ";".into(),
+            187 => "=".into(),
+            188 => ",".into(),
+            189 => "-".into(),
+            190 => ".".into(),
+            191 => "/".into(),
+            192 => "`".into(),
+            219 => "[".into(),
+            220 => "\\".into(),
+            221 => "]".into(),
+            222 => "'".into(),
+            _ => letter.to_ascii_lowercase(),
+        }
     } else if let Some(digit) = code.strip_prefix("Digit") {
         digit.to_owned()
     } else if key != "Delete"
@@ -1177,6 +1194,27 @@ mod tests {
         assert_eq!(parsed(event("ArrowUp", "ArrowUp", false, false)), Some("up".into()));
         assert_eq!(parsed(event("Escape", "Escape", false, false)), Some("escape".into()));
         assert_eq!(parsed(event("Shift", "ShiftLeft", false, true)), None);
+    }
+
+    /// rscode#1775: keyboardEvent.ts reads `keyCode`, which follows the keyboard layout, not `code`.
+    #[test]
+    fn letter_keys_follow_the_keyboard_layout() {
+        let parsed = |key: &str, code: &str, key_code: u32| keystroke(&json!({ "key": key, "code": code, "keyCode": key_code, "ctrlKey": true })).unwrap().key;
+        // AZERTY
+        assert_eq!(parsed("a", "KeyQ", 65), "a");
+        assert_eq!(parsed("q", "KeyA", 81), "q");
+        assert_eq!(parsed("z", "KeyW", 90), "z");
+        assert_eq!(parsed(",", "KeyM", 188), ",");
+        assert_eq!(parsed("?", "KeyM", 188), ",", "with Shift");
+        assert_eq!(parsed("m", "Semicolon", 77), "m");
+        // Dvorak
+        assert_eq!(parsed("'", "KeyQ", 222), "'");
+        assert_eq!(parsed(">", "KeyE", 190), ".", "with Shift");
+        // Russian
+        assert_eq!(parsed("ф", "KeyA", 65), "a");
+        assert_eq!(parsed("ф", "KeyA", 0), "a");
+        // An input method's key.
+        assert_eq!(parsed("Process", "KeyA", 229), "a");
     }
 
     /// GPUI on Linux names the keypad's operators so, which `Chord::from_keystroke` reads as `numpad_add` and the like.

@@ -213,6 +213,9 @@ impl Workbench {
         if part == Part::Panel && hidden && !was_hidden && self.active_container_in(Part::Panel).is_some() && !self.is_auxiliary_bar_maximized() {
             self.focus_editor_after_update(cx);
         }
+        if !hidden {
+            self.ensure_extensions_views_when_ready(cx);
+        }
         cx.notify();
     }
 
@@ -533,9 +536,9 @@ impl Workbench {
 
     /// The grid's middle row for a window of `viewport`: every part where the grid puts it, inside its card margins,
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
-    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, native_menu_bar_height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let above = TITLE_BAR_HEIGHT + self.banner_height();
+        let above = native_menu_bar_height + if self.shows_custom_title_bar(window) { TITLE_BAR_HEIGHT } else { 0. } + self.banner_height();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();

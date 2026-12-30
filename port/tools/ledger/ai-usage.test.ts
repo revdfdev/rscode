@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { addCalls, antigravityConversation, chart, readUsage } from './ai-usage.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addCalls, antigravityConversation, chart, readLines, readUsage } from './ai-usage.ts';
 
 const prices = [
 	{ id: 'anthropic/claude-opus-5', name: 'Anthropic: Claude Opus 5', pricing: { prompt: '9', completion: '9' } },
@@ -46,6 +49,19 @@ test('the rows of one Antigravity call become one call, with its own time and th
 	const calls = antigravityConversation('a', conversation, strings);
 	expect(calls.map(({ time, model, input }) => [time, model, input])).toEqual([[3000, 'gemini-4-hydrogen', 1], [4000, 'gemini-4-hydrogen', 5]]);
 	expect(new Set(calls.map(({ id }) => id)).size).toBe(2);
+});
+
+test('a log read in chunks gives whole lines, without the one still being written', () => {
+	const folder = mkdtempSync(join(tmpdir(), 'ai-usage-'));
+	try {
+		const file = join(folder, 'log.jsonl');
+		writeFileSync(file, 'zażółć\n\na line longer than a chunk\nunfinished');
+		for (const chunkSize of [1, 7, 1024]) {
+			expect([...readLines(file, chunkSize)]).toEqual(['zażółć', '', 'a line longer than a chunk']);
+		}
+	} finally {
+		rmSync(folder, { recursive: true });
+	}
 });
 
 test('the chart carries the totals the next run starts from', () => {

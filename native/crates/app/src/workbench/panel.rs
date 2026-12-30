@@ -262,21 +262,24 @@ impl Workbench {
         if part == Part::SideBar {
             self.side_bar_view = super::view_locations::side_bar_view_of(id);
             self.set_part_hidden(Part::SideBar, false, cx);
-            return self.editors_changed(cx);
+        } else {
+            let key = match part {
+                Part::AuxiliaryBar => {
+                    self.panel.auxiliary_active = Some(id);
+                    ACTIVE_AUXILIARY_BAR_KEY
+                }
+                _ => {
+                    self.panel.active = Some(id);
+                    ACTIVE_PANEL_KEY
+                }
+            };
+            self.workspace_storage.lock().unwrap().set(key, id.to_string());
+            if !self.is_part_visible(part) {
+                self.set_part_hidden(part, false, cx);
+            }
         }
-        let key = match part {
-            Part::AuxiliaryBar => {
-                self.panel.auxiliary_active = Some(id);
-                ACTIVE_AUXILIARY_BAR_KEY
-            }
-            _ => {
-                self.panel.active = Some(id);
-                ACTIVE_PANEL_KEY
-            }
-        };
-        self.workspace_storage.lock().unwrap().set(key, id.to_string());
-        if !self.is_part_visible(part) {
-            self.set_part_hidden(part, false, cx);
+        if id == super::extensions_view::VIEWLET_ID {
+            self.ensure_extensions_views_when_ready(cx);
         }
         self.editors_changed(cx);
     }

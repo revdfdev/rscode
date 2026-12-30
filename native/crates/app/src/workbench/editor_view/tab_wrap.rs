@@ -108,6 +108,13 @@ impl Workbench {
         self.setting("workbench.editor.wrapTabs") == serde_json::json!(true)
     }
 
+    /// A cut or stretched row-end tab has an exact width, so it cannot measure a changed label in place.
+    pub(in crate::workbench) fn invalidate_wrapped_tab_widths(&self) {
+        for wrap in self.editor_groups.tab_wraps.borrow().values() {
+            wrap.widths.borrow_mut().clear();
+        }
+    }
+
     /// Lay out from the intrinsic widths, never from a previous row's expanded or cut last tab.
     /// The pinned bar of MultiRowEditorControl wraps independently, without a toolbar reserve.
     pub(super) fn tab_wrap_rows(&self) -> Option<(Vec<Range<usize>>, Vec<TabWidth>)> {

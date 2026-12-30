@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
+use exthost::extension_management::UserExtensions;
 use exthost::scan::scan_extension;
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
@@ -236,6 +237,10 @@ fn the_panels_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_views_and_pages_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("views", cx);
+    // The Extensions panes are built once the installed extensions are known, as main.rs sets them at startup.
+    let user_dir = std::env::temp_dir().join(format!("code-gpui-list-views-extensions-{}", std::process::id()));
+    std::fs::create_dir_all(&user_dir).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_installed_extensions(Vec::new(), UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx));
     let views = [
         ("workbench.files.action.focusOpenEditorsView", "open-editors"),
         ("workbench.view.extensions", "workbench.views.extensions.popular"),
@@ -248,6 +253,7 @@ fn the_views_and_pages_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext
         assert!(drawn.contains(&id), "{command} draws {id} in a scrollable: {drawn:?}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(user_dir).unwrap();
 }
 
 /// A list's scroll layer is laid out from the list's bounds of the frame before: a list drawn for the first time, as

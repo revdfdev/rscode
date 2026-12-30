@@ -3,7 +3,7 @@
 // The chart's <metadata> holds the totals, so the next run also covers a session that skipped this or whose push lost a race.
 import { $, Glob } from 'bun';
 import { constants, Database } from 'bun:sqlite';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -124,18 +124,39 @@ function* logs(folder: string, since: number) {
 	const root = join(homedir(), folder);
 	for (const file of new Glob('**/*.jsonl').scanSync({ cwd: root, absolute: true })) {
 		if (statSync(file).mtimeMs > since) {
-			// A last line without its newline is a write in progress.
-			yield { session: basename(file, '.jsonl'), lines: readFileSync(file, 'utf8').split('\n').slice(0, -1) };
+			yield { session: basename(file, '.jsonl'), lines: readLines(file) };
 		}
+	}
+}
+
+// Codex writes logs of several GB, more than one string can hold.
+export function* readLines(file: string, chunkSize = 8 * 1024 * 1024) {
+	const descriptor = openSync(file, 'r');
+	try {
+		const chunk = Buffer.alloc(chunkSize);
+		let rest = Buffer.alloc(0);
+		for (let size = readSync(descriptor, chunk); size > 0; size = readSync(descriptor, chunk)) {
+			const bytes = Buffer.concat([rest, chunk.subarray(0, size)]);
+			const end = bytes.lastIndexOf('\n') + 1;
+			yield* bytes.toString('utf8', 0, end).split('\n').slice(0, -1);
+			// A last line without its newline is a write in progress: it stays here and is never returned.
+			rest = bytes.subarray(end);
+		}
+	} finally {
+		closeSync(descriptor);
 	}
 }
 
 function* agentCalls(since: number): Generator<Call> {
 	for (const { session, lines } of logs('.agents/sessions', since)) {
-		if (lines.length === 0 || !project.test(JSON.parse(lines[0]).cwd)) {
-			continue;
-		}
+		let header = '';
 		for (const line of lines) {
+			if (!header) {
+				header = line;
+				if (!project.test(JSON.parse(header).cwd)) {
+					break;
+				}
+			}
 			if (!line.includes('"type":"usage"')) {
 				continue;
 			}
@@ -171,11 +192,15 @@ function* claudeCalls(since: number): Generator<Call> {
 
 function* codexCalls(since: number): Generator<Call> {
 	for (const { session, lines } of logs('.codex/sessions', since)) {
-		if (lines.length === 0 || !project.test(JSON.parse(lines[0]).payload.cwd)) {
-			continue;
-		}
+		let header = '';
 		let model = '';
 		for (const line of lines) {
+			if (!header) {
+				header = line;
+				if (!project.test(JSON.parse(header).payload.cwd)) {
+					break;
+				}
+			}
 			if (!line.includes('"turn_context"') && !line.includes('"token_count"')) {
 				continue;
 			}

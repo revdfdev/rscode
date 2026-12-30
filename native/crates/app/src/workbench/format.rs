@@ -598,6 +598,9 @@ impl Workbench {
             cx.notify();
             return true;
         }
+        if self.editors.active().is_some_and(crate::editor::OpenEditor::needs_model_sync) {
+            self.sync_editors(cx);
+        }
         if explicit {
             let editor = self.editors.active_mut().expect("the shown editor");
             let head = editor.selection().head;
