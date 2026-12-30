@@ -773,7 +773,7 @@ impl Gallery {
         let mut last_error = None;
         for _ in 0..2 {
             match self.get_asset(&asset).and_then(|response| {
-                Archive::open(response.body.clone())?.entry("extension/package.json").context("extension/package.json not found in zip")?;
+                Archive::open(response.body.as_slice())?.entry("extension/package.json").context("extension/package.json not found in zip")?;
                 Ok(response.body)
             }) {
                 Ok(vsix) => return Ok(vsix),

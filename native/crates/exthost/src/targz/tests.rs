@@ -83,3 +83,11 @@ fn the_unpacked_limit_counts_all_files() {
     assert!(Package::open_with_limit(&bytes, 6).is_ok());
     assert_eq!(Package::open_with_limit(&bytes, 5).unwrap_err().to_string(), "The unpacked archive exceeds the size limit.");
 }
+
+#[test]
+fn holds_file_finds_a_regular_file() {
+    let package = zed_package("toml", "1.1.0");
+    assert!(holds_file(&package, "extension.toml").unwrap());
+    assert!(!holds_file(&package, "missing.toml").unwrap());
+    assert!(!holds_file(&tar_gz(&[TarEntry::Symlink("extension.toml", "grammars")]), "extension.toml").unwrap());
+}

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::vscode::{InstallError, filter, take_query_filters};
 use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location, replace};
 use crate::request::{Request, Response, request};
-use crate::targz::Package;
+use crate::targz::holds_file;
 use crate::zed_manifest;
 
 mod catalog;
@@ -200,7 +200,9 @@ impl ZedStore {
                 if response.status != 200 {
                     bail!("Expected 200, got back {} instead.", response.status);
                 }
-                Package::open(&response.body)?.file(zed_manifest::FILE_NAME).context("extension.toml not found in the package")?;
+                if !holds_file(&response.body, zed_manifest::FILE_NAME)? {
+                    bail!("extension.toml not found in the package");
+                }
                 Ok(response.body)
             });
             match attempt {
@@ -216,7 +218,7 @@ impl ZedStore {
 }
 
 fn is_package(bytes: &[u8]) -> bool {
-    Package::open(bytes).is_ok_and(|package| package.file(zed_manifest::FILE_NAME).is_some())
+    holds_file(bytes, zed_manifest::FILE_NAME).unwrap_or(false)
 }
 
 /// The registry id of `zed.<id>`.

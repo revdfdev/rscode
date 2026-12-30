@@ -130,6 +130,18 @@ impl Package {
 
 /// The entry's path relative to the package's root, without `.` components; one that is absolute or climbs out is
 /// refused.
+/// Whether the package has a regular file at `path`, read without keeping any file's contents.
+pub fn holds_file(bytes: &[u8], path: &str) -> anyhow::Result<bool> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut found = false;
+    for entry in archive.entries().context("reading the package")? {
+        let entry = entry.context("reading the package")?;
+        let regular = matches!(entry.header().entry_type(), tar::EntryType::Regular | tar::EntryType::Continuous);
+        found |= regular && normalize(&entry.path()?)? == Path::new(path);
+    }
+    Ok(found)
+}
+
 fn normalize(path: &Path) -> anyhow::Result<PathBuf> {
     let mut normal = PathBuf::new();
     for component in path.components() {
