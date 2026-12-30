@@ -37,6 +37,10 @@ impl Archive {
         &self.bytes
     }
 
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     pub fn open(bytes: Vec<u8>) -> anyhow::Result<Archive> {
         // The end record is 22 bytes plus a comment of at most 65535.
         let search_from = bytes.len().saturating_sub(22 + 0xFFFF);

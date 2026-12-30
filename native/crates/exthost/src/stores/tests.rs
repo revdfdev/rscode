@@ -636,3 +636,43 @@ fn a_cached_download_that_is_not_a_package_is_downloaded_again() {
     assert!(stores.download(&extension, Operation::Install, &root, false).is_err(), "the broken file was installed");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// extensionDownloader.ts `cleanUp`.
+#[test]
+fn the_download_cache_keeps_the_newest_version_of_the_last_twenty_packages() {
+    let root = temp("download-clean-up");
+    let write = |path: &str, modified: std::time::SystemTime| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_modified(modified).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    for path in ["gallery/a.b-1.0.0", "gallery/a.b-1.10.0", "gallery/a.b-1.2.0", "gallery/a.b-1.10.0.1234.tmp", "gallery/c.d-2.0.0-linux-x64", "mirror/a.b-1.0.0"] {
+        write(path, now);
+    }
+    for index in 0..19 {
+        write(&format!("gallery/old.e{index}-1.0.0"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600 * (index + 1)));
+    }
+    clean_up_downloads(&root);
+    let left = |store: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(store)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    let mut gallery = vec!["a.b-1.10.0".to_owned(), "a.b-1.10.0.1234.tmp".to_owned(), "c.d-2.0.0-linux-x64".to_owned()];
+    gallery.extend((2..19).map(|index| format!("old.e{index}-1.0.0")));
+    gallery.sort();
+    assert_eq!(left("gallery"), gallery);
+    assert_eq!(left("mirror"), ["a.b-1.0.0"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// extensionManagementUtil.ts `ExtensionKey.parse`.
+#[test]
+fn an_extension_key_parses_as_upstream_s() {
+    assert_eq!(parse_extension_key("ms-python.python-2024.1.0-linux-x64"), Some(("ms-python.python", (2024, 1, 0))));
+    assert_eq!(parse_extension_key("pub.name-1.2.3-beta-2.0.0"), Some(("pub.name-1.2.3-beta", (2, 0, 0))));
+    for key in ["pub.a-1.0", "nodot-1.0.0", "pub.a-1.0.0-", ".a-1.0.0", "pub.a-1.0.0.99.tmp", "pub.a-x.0.0"] {
+        assert_eq!(parse_extension_key(key), None, "{key}");
+    }
+}

@@ -4,6 +4,7 @@
 //! `extensions.gallery.serviceUrl` replaces the list and locks it. Every call that depends on a store's kind goes through
 //! `Client`. The shared model is upstream's `IGalleryExtension` with the store it came from.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -693,6 +694,8 @@ impl Stores {
 
     /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
+        static CLEAN_UP: std::sync::Once = std::sync::Once::new();
+        CLEAN_UP.call_once(|| clean_up_downloads(folder));
         self.client_of(extension)?.download(extension, operation, folder, verify_signature)
     }
 
@@ -1183,6 +1186,63 @@ pub fn extension_key(extension: &GalleryExtension) -> String {
 pub fn is_extension_identifier(id: &str) -> bool {
     let part = |part: &str| part.chars().next().is_some_and(|first| first.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     id.split_once('.').is_some_and(|(publisher, name)| part(publisher) && part(name))
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_added_extension(format!("{}.tmp", getrandom::u64()?));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// `ExtensionsDownloader`'s `cache`.
+const CACHED_PACKAGES: usize = 20;
+
+/// `ExtensionsDownloader.cleanUp`, per store folder.
+pub fn clean_up_downloads(folder: &Path) {
+    let mut newest: HashMap<(std::ffi::OsString, String), ((u64, u64, u64), PathBuf, std::time::SystemTime)> = HashMap::new();
+    let mut outdated = Vec::new();
+    for store in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for package in std::fs::read_dir(store.path()).into_iter().flatten().flatten() {
+            let Some((id, version)) = package.file_name().to_str().and_then(parse_extension_key) else { continue };
+            let Ok(modified) = package.metadata().and_then(|metadata| metadata.modified()) else { continue };
+            let key = (store.file_name(), id.to_lowercase());
+            if newest.get(&key).is_none_or(|(kept, ..)| version > *kept) {
+                outdated.extend(newest.insert(key, (version, package.path(), modified)).map(|(_, older, _)| older));
+            } else {
+                outdated.push(package.path());
+            }
+        }
+    }
+    let mut kept: Vec<_> = newest.into_values().collect();
+    kept.sort_by_key(|(_, _, modified)| *modified);
+    let surplus = kept.len().saturating_sub(CACHED_PACKAGES);
+    outdated.extend(kept.into_iter().take(surplus).map(|(_, path, _)| path));
+    for path in outdated {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// `ExtensionKey.parse`.
+fn parse_extension_key(key: &str) -> Option<(&str, (u64, u64, u64))> {
+    key.match_indices('-').rev().find_map(|(at, _)| {
+        let (id, rest) = (&key[..at], &key[at + 1..]);
+        let version = match rest.split_once('-') {
+            Some((_, "")) => return None,
+            Some((version, _)) => version,
+            None => rest,
+        };
+        let number = |part: &str| if part.bytes().all(|byte| byte.is_ascii_digit()) { part.parse::<u64>().ok() } else { None };
+        let mut parts = version.split('.').map(number);
+        let (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+        id.split_once('.').filter(|(publisher, name)| !publisher.is_empty() && !name.is_empty()).map(|_| (id, (major, minor, patch)))
+    })
 }
 
 /// Where the package of `extension` is kept in `folder` (`CachedExtensionVSIXs`): its store's folder, so that two

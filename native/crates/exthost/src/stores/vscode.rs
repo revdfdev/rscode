@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, OVERLAP, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, overlapping, target_platform_label};
+use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, OVERLAP, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, overlapping, replace, target_platform_label};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
@@ -726,11 +726,12 @@ impl Gallery {
     /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
         let location = download_location(extension, folder)?;
-        let vsix = match std::fs::read(&location) {
-            Ok(vsix) => vsix,
-            Err(_) => {
+        let cached = std::fs::read(&location).ok().and_then(|vsix| Archive::open(vsix).ok()).filter(|archive| archive.entry("extension/package.json").is_some());
+        let vsix = match cached {
+            Some(archive) => archive.into_bytes(),
+            None => {
                 let vsix = self.download_vsix(extension, operation).context("Download")?;
-                std::fs::write(&location, &vsix)?;
+                replace(&location, &vsix)?;
                 vsix
             }
         };

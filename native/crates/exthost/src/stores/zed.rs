@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use serde_json::Value;
 
 use super::vscode::{InstallError, filter, take_query_filters};
-use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location};
+use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location, replace};
 use crate::request::{Request, Response, request};
 use crate::targz::Package;
 use crate::zed_manifest;
@@ -205,7 +205,7 @@ impl ZedStore {
             });
             match attempt {
                 Ok(package) => {
-                    std::fs::write(&location, package)?;
+                    replace(&location, &package)?;
                     return Ok(location);
                 }
                 Err(error) => last_error = Some(error),
