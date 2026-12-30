@@ -210,7 +210,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("testing.clearTestResults", |workbench, _, _, cx| {
-            workbench.testing.results.retain(|result| result.completed_at.is_none());
+            workbench.clear_test_results();
             cx.notify();
             Outcome::done()
         });

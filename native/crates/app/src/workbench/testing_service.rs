@@ -79,6 +79,16 @@ fn now_millis() -> u64 {
 }
 
 impl Workbench {
+    /// testResultService.ts `clear`: the finished results go and a running one stays. mainThreadTesting.ts then has
+    /// the host dispose each removed run, or its tracker and coverage stay there for the whole session.
+    pub(super) fn clear_test_results(&mut self) {
+        let (finished, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.testing.results).into_iter().partition(|result| result.completed_at.is_some());
+        self.testing.results = running;
+        for result in finished {
+            self.host.send("ExtHostTesting", "$disposeRun", vec![json!(result.id)]);
+        }
+    }
+
     /// The workbench's testingContextKeys.ts keys of testServiceImpl.ts, testProfileService.ts `refreshContextKeys`
     /// and testResultService.ts.
     pub(super) fn testing_service_context(&self, context: &mut crate::contextkey::KeyContext) {
