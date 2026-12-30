@@ -780,6 +780,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
+        self.send_notebook_editor_properties();
         self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
         self.follow_debug_hover_editor(window, cx);

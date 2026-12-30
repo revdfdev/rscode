@@ -1173,6 +1173,39 @@ impl Workbench {
         }
     }
 
+    /// mainThreadNotebookEditors.ts: each notebook editor the host has hears its `onDidChangeSelection`, and
+    /// `_updateEditorViewColumns` sends the view column of every shown one when any of them changes.
+    pub(super) fn send_notebook_editor_properties(&mut self) {
+        // Runs every frame: a window without notebooks has nothing to compare, unless the last one just closed.
+        if self.host.notebooks.editors.is_empty() && self.host.notebooks.sent_view_columns.is_empty() {
+            return;
+        }
+        let visible = self.visible_notebook_editors();
+        let notebooks = &mut self.host.notebooks;
+        let columns: serde_json::Map<String, Value> = visible
+            .into_iter()
+            .filter_map(|(column, tab_model_id)| notebooks.editor(tab_model_id).filter(|editor| notebooks.sent_editors.contains(&editor.id)).map(|editor| (editor.id.clone(), json!(column))))
+            .collect();
+        let mut selections = Vec::new();
+        for editor in &mut notebooks.editors {
+            if notebooks.sent_editors.contains(&editor.id) && editor.sent_selections != editor.selections {
+                editor.sent_selections = editor.selections.clone();
+                selections.push((editor.id.clone(), editor.selections.clone()));
+            }
+        }
+        let columns_changed = columns != notebooks.sent_view_columns;
+        if columns_changed {
+            notebooks.sent_view_columns = columns.clone();
+        }
+        for (id, ranges) in selections {
+            let wire: Vec<Value> = ranges.iter().map(|(start, end)| json!({ "start": start, "end": end })).collect();
+            self.host.send("ExtHostNotebookEditors", "$acceptEditorPropertiesChanged", vec![json!(id), json!({ "selections": { "selections": wire } })]);
+        }
+        if columns_changed {
+            self.host.send("ExtHostNotebookEditors", "$acceptEditorViewColumns", vec![Value::Object(columns)]);
+        }
+    }
+
     /// listView.ts `render` of each notebook editor's cell list: the rows overlapping its viewport, none before its
     /// first layout; the host hears of the code editors whose model changed.
     pub(super) fn render_notebook_cell_lists(&mut self) {
