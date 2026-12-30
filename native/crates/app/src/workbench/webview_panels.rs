@@ -9,7 +9,7 @@ use std::rc::Rc;
 use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
+use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, Pixels, Task, Window, canvas, div, prelude::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -434,16 +434,16 @@ impl Workbench {
         });
         let args = vec![json!(handle), json!(panel.view_type), init, json!(position)];
         let answer = self.host.call("ExtHostWebviewPanels", "$deserializeWebviewPanel", args);
-        Self::watch_webview_resolution(handle.to_owned(), panel.view_type.clone(), answer, cx);
+        Self::watch_webview_resolution(handle.to_owned(), panel.view_type.clone(), answer, cx).detach();
     }
 
     /// mainThreadWebviewPanels.ts and mainThreadWebviewViews.ts both replace a failed view with the error page.
-    pub(super) fn watch_webview_resolution(handle: String, view_type: String, answer: futures::channel::oneshot::Receiver<Result<Value, Value>>, cx: &mut Context<Self>) {
+    pub(super) fn watch_webview_resolution(handle: String, view_type: String, answer: futures::channel::oneshot::Receiver<Result<Value, Value>>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |workbench, cx| {
             if let Ok(Err(_)) = answer.await {
                 let _ = workbench.update(cx, |workbench, _| workbench.show_resolve_failure(&handle, &view_type));
             }
-        }).detach();
+        })
     }
 
     /// mainThreadWebviews.ts `getWebviewResolvedFailedContent`.
