@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::Workbench;
 use super::debug_service::on_workbench;
 use super::problems_view::MARKERS_VIEW_ID;
-use super::task_service::{DebugTaskWait, find_folder_task};
+use super::task_service::{DebugTaskWait, RequestedExecution, find_folder_task};
 use crate::commands::Outcome;
 use crate::markers::{ERROR, ReadOptions};
 use crate::notifications::{Action, Notification, Progress, Run, Severity};
@@ -37,28 +37,36 @@ pub(crate) enum DebugTasks {
     None,
 }
 
+/// A cancelled launch owns only a prerequisite it started. An in-place restart stays with its adapter.
+#[derive(Clone, Copy)]
+pub(super) enum DebugTaskOwner<'a> {
+    Launch(&'a RequestedExecution),
+    Restart(u32),
+}
+
 /// The tasks of `tasks` from the configuration of `folder`: whether the session may start.
-pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, folder: Option<&Path>, config: &Value) -> Result<bool, String> {
+pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, folder: Option<&Path>, config: &Value, owner: Option<DebugTaskOwner<'_>>) -> Result<bool, String> {
     match tasks {
         DebugTasks::None => Ok(true),
-        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"]).await,
+        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"], owner).await,
         DebugTasks::Restart => {
-            run_task(this, cx, folder, &config["preRestartTask"]).await?;
-            run_task(this, cx, folder, &config["postDebugTask"]).await?;
-            if !run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"]).await? {
+            let restart = owner.filter(|owner| matches!(owner, DebugTaskOwner::Restart(_)));
+            run_task(this, cx, folder, &config["preRestartTask"], restart).await?;
+            run_task(this, cx, folder, &config["postDebugTask"], restart).await?;
+            if !run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"], owner).await? {
                 return Ok(false);
             }
-            run_task_and_check_errors(this, cx, folder, &config["postRestartTask"]).await
+            run_task_and_check_errors(this, cx, folder, &config["postRestartTask"], restart).await
         }
     }
 }
 
 /// `runTaskAndCheckErrors`: whether the session may start (`TaskRunResult.Success`).
-pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value) -> Result<bool, String> {
+pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value, owner: Option<DebugTaskOwner<'_>>) -> Result<bool, String> {
     if no_task(task_id) {
         return Ok(true);
     }
-    let summary = match run_task(this, cx, folder, task_id).await {
+    let summary = match run_task(this, cx, folder, task_id, owner).await {
         Ok(summary) => summary,
         Err(message) => return task_error_choice(this, cx, message).await,
     };
@@ -138,12 +146,19 @@ async fn task_error_choice(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCon
 
 /// `runTask`: the summary of the task's run, `None` with no task or when it did not need to run; an error for a
 /// task that cannot be found or a background task that never reports its start.
-pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value) -> Result<Option<TaskSummary>, String> {
+pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value, owner: Option<DebugTaskOwner<'_>>) -> Result<Option<TaskSummary>, String> {
     if no_task(task_id) {
         return Ok(None);
     }
-    let fetched = on_workbench(this, cx, |workbench, window, cx| workbench.fetch_trusted_tasks(None, window, cx))?;
+    let stopped = |workbench: &Workbench| matches!(owner, Some(DebugTaskOwner::Restart(handle)) if !workbench.debug.can_restart_in_place(handle));
+    let Some(fetched) = on_workbench(this, cx, |workbench, window, cx| (!stopped(workbench)).then(|| workbench.fetch_trusted_tasks(None, window, cx)))? else {
+        return Ok(Some(CANCELLED));
+    };
     let tasks = fetched.await.unwrap_or_default();
+    // Task providers may have yielded to Stop or a replacement adapter.
+    if matches!(owner, Some(DebugTaskOwner::Restart(_))) && on_workbench(this, cx, |workbench, _, _| stopped(workbench))? {
+        return Ok(Some(CANCELLED));
+    }
     let Some(task) = find_folder_task(&tasks, folder, task_id) else {
         return Err(match task_id.as_str() {
             Some(name) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#DebugTaskNotFoundWithTaskId", "Could not find the task '{0}'.", &[name]),
@@ -154,7 +169,11 @@ pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
         let (cancel, cancelled) = oneshot::channel();
         workbench.debug.task_cancels.retain(|cancel| !cancel.is_canceled());
         workbench.debug.task_cancels.push(cancel);
-        (workbench.run_task_for_debug(task.clone(), window, cx), cancelled)
+        let wait = match owner {
+            Some(DebugTaskOwner::Launch(run)) => workbench.run_tracked_debug_task(task.clone(), Some(run.clone()), window, cx),
+            _ => workbench.run_task_for_debug(task.clone(), window, cx),
+        };
+        (wait, cancelled)
     })?;
     let mut done = async move {
         match wait {

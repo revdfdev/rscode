@@ -1388,3 +1388,38 @@ fn a_code_cell_editor_fits_its_lines_at_a_fractional_display_scale(cx: &mut Test
         }
     }
 }
+
+/// mainThreadNotebookEditors.ts: a notebook editor the host has hears its new selections (`onDidChangeSelection`), and
+/// `_updateEditorViewColumns` sends the view column of each shown one whenever they change.
+#[gpui::test]
+fn the_host_hears_the_notebook_editor_selections_and_view_columns(cx: &mut TestAppContext) {
+    let cell = |source: &str| json!({ "cellKind": 2, "language": "python", "source": source, "outputs": [], "metadata": {} });
+    let (workbench, cx, receiver) = workbench_with_cells(json!([cell("a"), cell("b"), cell("c")]), cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    // Visible ranges come in `$acceptEditorPropertiesChanged` too; only the selections matter here.
+    let messages = || {
+        let wanted = |message: &crate::host_sync::HostMessage| message.method == "$acceptEditorViewColumns" || (message.method == "$acceptEditorPropertiesChanged" && message.args[1].get("selections").is_some());
+        receiver.try_iter().filter(wanted).map(|message| (message.method, message.args)).collect::<Vec<_>>()
+    };
+    let id = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.editors[0].id.clone());
+    let columns = |column: usize| ("$acceptEditorViewColumns", vec![json!({ id.as_str(): column })]);
+    draw(cx);
+    assert_eq!(messages(), [columns(0)]);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let tab = workbench.host.notebooks.editors[0].tab_model_id;
+        let handle = workbench.host.notebooks.models[0].cells[2].handle;
+        workbench.focus_notebook_cell(tab, handle, false, window, cx);
+    });
+    draw(cx);
+    assert_eq!(messages(), [("$acceptEditorPropertiesChanged", vec![json!(id), json!({ "selections": { "selections": [{ "start": 2, "end": 3 }] } })])]);
+    draw(cx);
+    assert_eq!(messages(), [], "nothing is sent again while nothing changes");
+
+    run(&workbench, "workbench.action.newGroupLeft", cx);
+    draw(cx);
+    assert_eq!(messages(), [columns(1)], "a group to its left moves the notebook to the second column");
+}

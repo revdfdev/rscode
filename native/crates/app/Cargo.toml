@@ -23,6 +23,7 @@ exthost = { path = "../exthost" }
 files = { path = "../files" }
 futures = "0.3"
 getrandom = "0.4"
+iana-time-zone = "0.1"
 icu_collator = "2"
 icu_datetime = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_locale_core = "2"

@@ -37,11 +37,11 @@ impl Workbench {
     /// Pending until the file is written, a pick is dismissed or an error shows, so `runCommands` waits for it.
     fn add_gitignore(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.settings.lock().unwrap().workspace.as_ref().is_none_or(|workspace| workspace.folders.is_empty()) {
-            self.notify_error("No workspace/directory open");
+            self.notify_error(crate::nls::localize_args("rscode/workbench/addGitignore#noFolder", "No workspace/directory open", &[]));
             return Outcome::done();
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a .gitignore template".into());
+        input.placeholder = Some(crate::nls::localize_args("rscode/workbench/addGitignore#selectTemplate", "Select a .gitignore template", &[]));
         input.busy = true;
         let picked = self.choose(input, window, cx);
         let id = self.quick_inputs.current().expect("choose shows its input").id;
@@ -92,24 +92,26 @@ async fn add_picked_template(workbench: &WeakEntity<Workbench>, id: i64, picked:
         None => Some(0),
     };
     let Some(folder) = folder.and_then(|folder| folders.get(folder)) else { return Ok(None) };
-    let file = folder.local_path().with_context(|| format!("{} is not a folder on this disk", folder.name))?.join(".gitignore");
+    let file = folder.local_path().with_context(|| crate::nls::localize_args("rscode/workbench/addGitignore#notOnDisk", "{0} is not a folder on this disk", &[&folder.name]))?.join(".gitignore");
     // Git does not read a .gitignore that is a symbolic link, and a write would change the link's target.
-    anyhow::ensure!(!file.is_symlink(), "{} is a symbolic link, which Git does not read", file.display());
+    anyhow::ensure!(!file.is_symlink(), crate::nls::localize_args("rscode/workbench/addGitignore#symbolicLink", "{0} is a symbolic link, which Git does not read", &[&file.to_string_lossy()]));
 
     let mut append = false;
     if file.exists() {
         let picked = workbench.update_in(cx, |workbench, window, cx| {
             let mut input = QuickInput::new(0, Kind::QuickPick);
-            input.set_items(entries([("Append", "Append to existing .gitignore file"), ("Overwrite", "Overwrite existing .gitignore file")]));
+            let append = (crate::nls::localize_args("rscode/workbench/addGitignore#append", "Append", &[]), crate::nls::localize_args("rscode/workbench/addGitignore#appendDetail", "Append to existing .gitignore file", &[]));
+            let overwrite = (crate::nls::localize_args("rscode/workbench/addGitignore#overwrite", "Overwrite", &[]), crate::nls::localize_args("rscode/workbench/addGitignore#overwriteDetail", "Overwrite existing .gitignore file", &[]));
+            input.set_items(entries([&append, &overwrite].map(|(label, detail)| (label.as_str(), detail.as_str()))));
             workbench.choose(input, window, cx)
         })?;
         let Some(operation) = picked_index(picked).await else { return Ok(None) };
         append = operation == 0;
     }
-    write_template(&file, content, append).with_context(|| format!("writing {}", file.display()))?;
+    write_template(&file, content, append).with_context(|| crate::nls::localize_args("rscode/workbench/addGitignore#write", "writing {0}", &[&file.to_string_lossy()]))?;
     Ok(Some(match append {
-        true => format!("Appended {template} to the existing .gitignore in the project root"),
-        false => format!("Created .gitignore file in the project root based on {template}"),
+        true => crate::nls::localize_args("rscode/workbench/addGitignore#appended", "Appended {0} to the existing .gitignore in the project root", &[template]),
+        false => crate::nls::localize_args("rscode/workbench/addGitignore#created", "Created .gitignore file in the project root based on {0}", &[template]),
     }))
 }
 
@@ -125,7 +127,7 @@ fn entries<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Entry
 
 fn download_templates(url: &str) -> anyhow::Result<Vec<Template>> {
     let response = exthost::request::request(&exthost::request::Request::get(url))?;
-    anyhow::ensure!(response.is_success(), "Downloading the .gitignore templates failed with status code {}", response.status);
+    anyhow::ensure!(response.is_success(), crate::nls::localize_args("rscode/workbench/addGitignore#downloadFailed", "Downloading the .gitignore templates failed with status code {0}", &[&response.status.to_string()]));
     templates(&response.body)
 }
 

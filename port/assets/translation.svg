@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 354" role="img" aria-labelledby="title description">
-<title id="title">UI sites that check the language pack · 7647 of 7647</title>
-<desc id="description">Sites with a nonempty entry among those that check the pack. 中文(繁體) 7647 of 7647, 中文(简体) 7647 of 7647, 日本語 7647 of 7647, 한국어 7647 of 7647, Deutsch 7647 of 7647, français 7647 of 7647, español 7647 of 7647, русский 7647 of 7647, italiano 7647 of 7647, português (Brasil) 7647 of 7647, Türkçe 7647 of 7647, čeština 7647 of 7647, polski 7647 of 7647, Bahasa Indonesia 7647 of 7647, norsk bokmål 7647 of 7647, Tiếng Việt 7647 of 7647.</desc>
+<title id="title">UI sites that check the language pack · 7806 of 7806</title>
+<desc id="description">Sites with a nonempty entry among those that check the pack. 中文(繁體) 7806 of 7806, 中文(简体) 7806 of 7806, 日本語 7806 of 7806, 한국어 7806 of 7806, Deutsch 7806 of 7806, français 7806 of 7806, español 7806 of 7806, русский 7806 of 7806, italiano 7806 of 7806, português (Brasil) 7806 of 7806, Türkçe 7806 of 7806, čeština 7806 of 7806, polski 7806 of 7806, Bahasa Indonesia 7806 of 7806, norsk bokmål 7806 of 7806, Tiếng Việt 7806 of 7806.</desc>
 <style>
 :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--track:#d1d9e0;--green:#1a7f37;--panel:#f6f8fa}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#a0a9b3;--track:#3d444d;--green:#3fb950;--panel:#161b22}}
@@ -11,72 +11,72 @@ text{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:var(-
 <rect width="880" height="354" rx="10" fill="var(--bg)"/>
 <rect width="880" height="66" rx="10" fill="var(--panel)"/>
 <text class="heading" x="18" y="28">UI sites that check the language pack</text>
-<text class="heading" x="862" y="28" text-anchor="end">7647 / 7647</text>
+<text class="heading" x="862" y="28" text-anchor="end">7806 / 7806</text>
 <rect x="18" y="42" width="844" height="10" rx="4" fill="var(--track)"/>
 <rect x="18" y="42" width="844" height="10" rx="4" fill="var(--green)"/>
 <text x="18" y="92" style="fill:var(--muted)">Sites with a nonempty entry among those that check the pack</text>
 <text x="18" y="121">中文(繁體)</text>
 <rect x="176" y="111" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="111" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="121">7647 / 7647</text>
+<text class="count" x="418" y="121">7806 / 7806</text>
 <text x="18" y="151">中文(简体)</text>
 <rect x="176" y="141" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="141" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="151">7647 / 7647</text>
+<text class="count" x="418" y="151">7806 / 7806</text>
 <text x="18" y="181">日本語</text>
 <rect x="176" y="171" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="171" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="181">7647 / 7647</text>
+<text class="count" x="418" y="181">7806 / 7806</text>
 <text x="18" y="211">한국어</text>
 <rect x="176" y="201" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="201" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="211">7647 / 7647</text>
+<text class="count" x="418" y="211">7806 / 7806</text>
 <text x="18" y="241">Deutsch</text>
 <rect x="176" y="231" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="231" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="241">7647 / 7647</text>
+<text class="count" x="418" y="241">7806 / 7806</text>
 <text x="18" y="271">français</text>
 <rect x="176" y="261" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="261" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="271">7647 / 7647</text>
+<text class="count" x="418" y="271">7806 / 7806</text>
 <text x="18" y="301">español</text>
 <rect x="176" y="291" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="291" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="301">7647 / 7647</text>
+<text class="count" x="418" y="301">7806 / 7806</text>
 <text x="18" y="331">русский</text>
 <rect x="176" y="321" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="176" y="321" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="418" y="331">7647 / 7647</text>
+<text class="count" x="418" y="331">7806 / 7806</text>
 <text x="462" y="121">italiano</text>
 <rect x="620" y="111" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="111" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="121">7647 / 7647</text>
+<text class="count" x="862" y="121">7806 / 7806</text>
 <text x="462" y="151">português (Brasil)</text>
 <rect x="620" y="141" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="141" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="151">7647 / 7647</text>
+<text class="count" x="862" y="151">7806 / 7806</text>
 <text x="462" y="181">Türkçe</text>
 <rect x="620" y="171" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="171" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="181">7647 / 7647</text>
+<text class="count" x="862" y="181">7806 / 7806</text>
 <text x="462" y="211">čeština</text>
 <rect x="620" y="201" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="201" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="211">7647 / 7647</text>
+<text class="count" x="862" y="211">7806 / 7806</text>
 <text x="462" y="241">polski</text>
 <rect x="620" y="231" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="231" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="241">7647 / 7647</text>
+<text class="count" x="862" y="241">7806 / 7806</text>
 <text x="462" y="271">Bahasa Indonesia</text>
 <rect x="620" y="261" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="261" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="271">7647 / 7647</text>
+<text class="count" x="862" y="271">7806 / 7806</text>
 <text x="462" y="301">norsk bokmål</text>
 <rect x="620" y="291" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="291" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="301">7647 / 7647</text>
+<text class="count" x="862" y="301">7806 / 7806</text>
 <text x="462" y="331">Tiếng Việt</text>
 <rect x="620" y="321" width="142" height="10" rx="4" fill="var(--track)"/>
 <rect x="620" y="321" width="142" height="10" rx="4" fill="var(--green)"/>
-<text class="count" x="862" y="331">7647 / 7647</text>
+<text class="count" x="862" y="331">7806 / 7806</text>
 </svg>

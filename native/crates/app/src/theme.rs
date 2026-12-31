@@ -1,6 +1,7 @@
 //! Color themes as `ColorThemeData` resolves them: the theme file's `include` chain merged, then the
 //! color registry default for every key the theme leaves out (src/vs/platform/theme/common/colorUtils.ts).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -194,14 +195,15 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
     Ok(entries)
 }
 
-/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast light falls back to light.
+/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast falls back to dark, high contrast
+/// light to light.
 fn extension_colors(extensions: &[ScannedExtension]) -> ExtensionColors {
     let mut colors = HashMap::new();
     for extension in extensions {
         for color in extension.description["contributes"]["colors"].as_array().into_iter().flatten() {
             let Some(id) = color["id"].as_str() else { continue };
             let value = |key: &str| color["defaults"][key].as_str().map(str::to_owned);
-            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast"), value("highContrastLight").or_else(|| value("light"))]);
+            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast").or_else(|| value("dark")), value("highContrastLight").or_else(|| value("light"))]);
         }
     }
     colors
@@ -459,10 +461,26 @@ impl Theme {
             // `parseColorValue`: a `#` value is a color, anything else the id of another color.
             return match defaults[index].as_deref()? {
                 hex if hex.starts_with('#') => parse_hex(hex),
-                id => self.resolve(id),
+                id => self.referenced_color(key, id),
             };
         }
         self.evaluate(&registry_default(key, self.kind))
+    }
+
+    /// The color `id`, which the contributed color `key` has as its default. None when it leads back to `key` or is too
+    /// far away: upstream's `getColor` runs out of stack on those and throws, which here ends the app.
+    fn referenced_color(&self, key: &str, id: &str) -> Option<Rgba> {
+        const MOST: usize = 32;
+        thread_local! {
+            static FOLLOWED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        if FOLLOWED.with_borrow(|keys| keys.len() == MOST || keys.iter().any(|followed| followed == key)) {
+            return None;
+        }
+        FOLLOWED.with_borrow_mut(|keys| keys.push(key.to_owned()));
+        let color = self.resolve(id);
+        FOLLOWED.with_borrow_mut(|keys| keys.pop());
+        color
     }
 
     /// `ColorThemeData.defines`: the theme file or a customization sets the color, `"default"` unsets it.
@@ -652,6 +670,11 @@ impl Theme {
     /// colorExtensionPoint.ts: reloads the `contributes.colors` defaults from the running extensions.
     pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension]) {
         self.extension_colors = Arc::new(extension_colors(extensions));
+    }
+
+    /// The color ids that colorExtensionPoint.ts adds to the color registry.
+    pub fn extension_color_ids(&self) -> impl Iterator<Item = &str> {
+        self.extension_colors.keys().map(String::as_str)
     }
 
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
@@ -2214,6 +2237,30 @@ mod tests {
         assert_eq!(hex(darken(color("#3794ff80"), 0.3)), "#0065d980");
     }
 
+    /// The webviews get every contributed color, so one that names itself, or the first of a very long row, must not end
+    /// the app. `editorInlayHint.foreground` names itself through a core color, whose default it is.
+    #[test]
+    fn contributed_colors_that_name_each_other_have_no_color() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        let color = |id: &str, default: &str| json!({ "id": id, "description": "", "defaults": { "dark": default, "light": default } });
+        let mut colors = vec![
+            color("ext.itself", "ext.itself"),
+            color("ext.one", "ext.two"),
+            color("ext.two", "ext.one"),
+            color("ext.chain", "ext.end"),
+            color("ext.end", "#010203"),
+            color("editorInlayHint.foreground", "editorInlayHint.typeForeground"),
+        ];
+        colors.extend((0..20_000).map(|index| color(&format!("ext.far{index}"), &format!("ext.far{}", index + 1))));
+        extension.description = Arc::new(json!({ "contributes": { "colors": colors } }));
+        let theme = load_theme(&[defaults, extension], "Dark Modern").unwrap();
+        for id in ["ext.itself", "ext.one", "ext.two", "editorInlayHint.foreground", "editorInlayHint.typeForeground", "ext.far0"] {
+            assert_eq!(theme.color(id), None, "{id}");
+        }
+        assert_eq!(theme.color("ext.chain").map(hex).as_deref(), Some("#010203ff"));
+    }
+
     /// colorExtensionPoint.ts: git's `gitDecoration.modifiedResourceForeground` default for dark themes, and a default
     /// naming another color resolves through it.
     #[test]
@@ -2223,6 +2270,27 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
+    }
+
+    /// colorExtensionPoint.ts: `defaults.highContrast ?? defaults.dark` and `defaults.highContrastLight ?? defaults.light`.
+    #[test]
+    fn a_contributed_color_without_high_contrast_defaults_takes_the_dark_and_light_ones() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        extension.description = Arc::new(json!({ "contributes": { "colors": [
+            { "id": "ext.plain", "description": "", "defaults": { "dark": "#010203", "light": "#040506" } },
+            { "id": "ext.own", "description": "", "defaults": { "dark": "#010203", "light": "#040506", "highContrast": "#070809", "highContrastLight": "#0a0b0c" } },
+        ] } }));
+        for (id, plain, own) in [
+            ("Dark Modern", "#010203ff", "#010203ff"),
+            ("Light Modern", "#040506ff", "#040506ff"),
+            ("Default High Contrast", "#010203ff", "#070809ff"),
+            ("Default High Contrast Light", "#040506ff", "#0a0b0cff"),
+        ] {
+            let theme = load_theme(&[defaults.clone(), extension.clone()], id).unwrap();
+            assert_eq!(theme.color("ext.plain").map(hex).as_deref(), Some(plain), "{id}");
+            assert_eq!(theme.color("ext.own").map(hex).as_deref(), Some(own), "{id}");
+        }
     }
 
     // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).

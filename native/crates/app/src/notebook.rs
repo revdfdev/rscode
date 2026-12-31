@@ -35,6 +35,8 @@ pub struct Notebooks {
     pub sent_editors: Vec<String>,
     pub sent_active: Option<String>,
     pub sent_visible: Vec<String>,
+    /// mainThreadNotebookEditors.ts `_currentViewColumnInfo`: the view column of each shown editor the host has.
+    pub sent_view_columns: serde_json::Map<String, Value>,
     /// The interactive windows (InteractiveEditorInput) and REPL editors (ReplEditorInput): notebook URI string,
     /// input URI and history.
     pub interactives: Vec<Interactive>,
@@ -146,6 +148,8 @@ pub struct NotebookEditor {
     pub input_focused: bool,
     /// The visible cell ranges the host last heard of, None before the first frame.
     pub visible_ranges: Option<Vec<(usize, usize)>>,
+    /// The selections the host last heard of, in `addedEditors` or since.
+    pub sent_selections: Vec<(usize, usize)>,
     pub cell_list: CellList,
 }
 

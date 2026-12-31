@@ -304,6 +304,38 @@ fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// currentLineHighlight.ts `_shouldRenderInContent` and `_shouldRenderInMargin`.
+#[gpui::test]
+fn the_line_highlight_follows_its_settings(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_plaintext(cx, "line-highlight", "{}");
+    let draw = |settings: [(&str, Value); 2], focused: bool, selected: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (key, value) in settings {
+                workbench.update_setting(key, value);
+            }
+            let end = usize::from(selected);
+            let editor = workbench.editors.active_mut().unwrap();
+            editor.set_selections(vec![crate::editor::Selection { anchor: crate::editor::Position::new(0, 0), head: crate::editor::Position::new(0, end) }]);
+            window.activate_window();
+            if focused { window.focus(&workbench.editor_focus, cx) } else { window.blur(cx) }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        (cx.debug_bounds("current-line-content-0").is_some(), cx.debug_bounds("current-line-margin-0").is_some())
+    };
+    let settings = |highlight: &str, only_when_focus: bool| [("editor.renderLineHighlight", json!(highlight)), ("editor.renderLineHighlightOnlyWhenFocus", json!(only_when_focus))];
+    for (highlight, shown) in [("line", (true, false)), ("none", (false, false)), ("gutter", (false, true)), ("all", (true, true))] {
+        assert_eq!(draw(settings(highlight, false), true, false, cx), shown, "{highlight}");
+        assert_eq!(draw(settings(highlight, false), false, false, cx), shown, "{highlight} without the focus");
+        assert_eq!(draw(settings(highlight, true), true, false, cx), shown, "{highlight} only with the focus, which it has");
+        assert_eq!(draw(settings(highlight, true), false, false, cx), (false, false), "{highlight} only with the focus");
+        assert_eq!(draw(settings(highlight, false), true, true, cx), (false, shown.1), "{highlight} with a selection");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #937: viewController.ts `_hasMulticursorModifier`: with `ctrlCmd` a click, in the text or on a line number, adds a
 /// cursor with Cmd on macOS and Ctrl elsewhere, where Super adds none.
 #[gpui::test]

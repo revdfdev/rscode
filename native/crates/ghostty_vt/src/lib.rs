@@ -666,6 +666,11 @@ impl Term {
         self.scrollback_rows().min(self.config.scrolling_history)
     }
 
+    /// xterm.js's `scrollback` option, the most `history_size` reaches.
+    pub fn max_history_size(&self) -> usize {
+        self.config.scrolling_history
+    }
+
     /// The rows Ghostty keeps above the scrollback xterm.js would keep.
     fn hidden_rows(&self) -> usize {
         self.scrollback_rows().saturating_sub(self.config.scrolling_history)

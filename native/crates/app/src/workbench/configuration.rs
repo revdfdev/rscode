@@ -262,11 +262,18 @@ impl Workbench {
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
-        if affects(change, "workbench.editor.labelFormat") {
+        let label_format_changed = affects(change, "workbench.editor.labelFormat");
+        if label_format_changed {
             self.editor_groups.tab_descriptions.borrow_mut().clear();
+        }
+        if label_format_changed || affects(change, "workbench.editor.showTabIndex") {
+            self.invalidate_wrapped_tab_widths();
         }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
+        }
+        if affects(change, "workbench.editor.openPositioning") || affects(change, "workbench.editor.focusRecentEditorAfterClose") {
+            self.read_editor_group_settings();
         }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();

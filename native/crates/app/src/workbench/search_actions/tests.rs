@@ -10,6 +10,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px}
 use serde_json::{Value, json};
 
 use super::FILE_CHANGE_DELAY;
+use crate::editor::find::search::SearchParams;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::menus::MenuAction;
@@ -560,6 +561,41 @@ fn find_in_files_seeds_the_query_from_the_editor_word(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// searchView.ts `focus`: with `search.seedOnFocus`, focusing the view takes the editor's selection as the query without
+/// searching for it, even with search on type.
+#[gpui::test]
+fn focusing_the_view_seeds_the_query_with_seed_on_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-seed-on-focus", cx);
+    let select_line = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+        cx.run_until_parked();
+        run(&workbench, "cursorTop", vec![], cx);
+        run(&workbench, "cursorEndSelect", vec![], cx);
+    };
+    let query = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
+    let clear = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.search.input_mut(SearchField::Query).value.set_value(String::new()));
+
+    select_line(cx);
+    run(&workbench, "workbench.view.search", vec![], cx);
+    assert_eq!(query(cx), "", "search.seedOnFocus is off by default");
+
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("search.seedOnFocus", Some(&json!(true))).unwrap());
+    for command in ["workbench.view.search", "workbench.view.search.focus"] {
+        select_line(cx);
+        clear(cx);
+        run(&workbench, command, vec![], cx);
+        assert_eq!(query(cx), "alpha beta", "{command}");
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(result_files(&workbench, &dir, cx), [], "{command} does not search");
+    }
+
+    clear(cx);
+    run(&workbench, "workbench.view.search", vec![], cx);
+    assert_eq!(query(cx), "", "nothing is seeded while the focus is in the Search view");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
     workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("a context menu shows");
@@ -802,6 +838,23 @@ fn an_unreadable_code_search_file_opens_as_an_error_placeholder(cx: &mut TestApp
 #[test]
 fn a_preview_keeps_its_space_and_punctuation_before_the_ellipsis() {
     assert_eq!(keep_before_ellipsis(" pixel check."), " \u{200B}pixel \u{200B}check.\u{200B}");
+}
+
+/// `workbench.list.horizontalScrolling`: the list takes its width from the longest row, also between rows of one line.
+#[gpui::test]
+fn the_widest_result_row_is_the_one_with_the_longest_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-widest-row", cx);
+    let params = SearchParams { search_string: "x", is_regex: false, match_case: false, word_separators: None };
+    let texts = [vec!["x x x".to_string()], vec!["x x".to_string(), format!("x x{}", "é".repeat(500)), "x x".to_string()], vec!["x x x x".to_string()]];
+    let widest = workbench.update(cx, |workbench, _| {
+        for (name, lines) in ["a.txt", "b.txt", "c.txt"].into_iter().zip(&texts) {
+            workbench.search.result.set_model_matches(0, &dir.join(name), lines, &params);
+        }
+        let rows = workbench.search.rows(std::slice::from_ref(&dir), None);
+        rows[workbench.widest_search_row(&rows)].key.clone()
+    });
+    assert_eq!(widest, RowKey::Match(dir.join("b.txt"), [1, 2, 1, 3]));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// historyWidgetKeybindingHint.ts: the "(⇅ for history)" suffix only while Up and Down navigate the history.

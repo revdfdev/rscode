@@ -14,9 +14,8 @@ pub const VERTICAL_SCROLLBAR_WIDTH: f32 = 14.;
 pub const HORIZONTAL_SCROLLBAR_HEIGHT: f32 = 12.;
 /// `editor.scrollBeyondLastColumn`, in typical halfwidth characters.
 const SCROLL_BEYOND_LAST_COLUMN: f32 = 4.;
-/// scrollableElement.ts `SCROLL_WHEEL_SENSITIVITY`, and `editor.fastScrollSensitivity` for Alt.
+/// scrollableElement.ts `SCROLL_WHEEL_SENSITIVITY`.
 const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
-const FAST_SCROLL_SENSITIVITY: f32 = 5.;
 /// viewLines.ts `HORIZONTAL_EXTRA_PX` and `editor.revealHorizontalRightPadding`.
 const HORIZONTAL_EXTRA_PX: f32 = 30.;
 const REVEAL_HORIZONTAL_RIGHT_PADDING: f32 = 15.;
@@ -123,17 +122,16 @@ impl OpenEditor {
     }
 
     /// scrollableElement.ts `_onMouseWheel` for `StandardWheelEvent` deltas (one per wheel notch, positive
-    /// towards the start): only the predominant axis scrolls, 50px a notch, 5 times that with Alt. Returns whether it moved.
-    pub fn scroll_by_wheel(&mut self, mut delta_x: f32, mut delta_y: f32, fast: bool, viewport: Viewport) -> bool {
+    /// towards the start), times `sensitivity` (`mouseWheelScrollSensitivity`, times `fastScrollSensitivity` with Alt):
+    /// only the predominant axis scrolls, 50px a notch. Returns whether it moved.
+    pub fn scroll_by_wheel(&mut self, mut delta_x: f32, mut delta_y: f32, sensitivity: f32, viewport: Viewport) -> bool {
         if delta_y.abs() >= delta_x.abs() {
             delta_x = 0.;
         } else {
             delta_y = 0.;
         }
-        if fast {
-            delta_x *= FAST_SCROLL_SENSITIVITY;
-            delta_y *= FAST_SCROLL_SENSITIVITY;
-        }
+        delta_x *= sensitivity;
+        delta_y *= sensitivity;
         // -0.3 becomes -1 and 0.3 becomes 1, or slow scrolling would never move.
         let step = |delta: f32| {
             let pixels = SCROLL_WHEEL_SENSITIVITY * delta;
@@ -449,13 +447,13 @@ mod tests {
     fn wheel_scrolls_the_predominant_axis_50px_a_notch() {
         let mut editor = editor_with(&format!("{}\n", "y".repeat(200)).repeat(99));
         editor.saw_line_width(200. * 7.2);
-        assert!(editor.scroll_by_wheel(0.2, -1., false, VIEWPORT));
+        assert!(editor.scroll_by_wheel(0.2, -1., 1., VIEWPORT));
         assert_eq!((editor.scroll.top, editor.scroll.left), (50., 0.));
-        editor.scroll_by_wheel(0., -0.1, true, VIEWPORT);
+        editor.scroll_by_wheel(0., -0.1, 5., VIEWPORT);
         assert_eq!(editor.scroll.top, 75.);
-        editor.scroll_by_wheel(-0.25, 0., false, VIEWPORT);
+        editor.scroll_by_wheel(-0.25, 0., 1., VIEWPORT);
         assert_eq!(editor.scroll.left, 13.);
-        editor.scroll_by_wheel(0., 100., false, VIEWPORT);
+        editor.scroll_by_wheel(0., 100., 1., VIEWPORT);
         assert_eq!(editor.scroll.top, 0.);
     }
 

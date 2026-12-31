@@ -509,7 +509,7 @@ impl Workbench {
             let result = local_history::remove_all(&history_home);
             let _ = workbench.update(cx, |workbench, cx| {
                 if let Err(error) = result {
-                    workbench.notify_error(format!("Unable to delete the local history ({error})"));
+                    workbench.notify_error(crate::nls::localize_args("rscode/workbench/errors#deleteLocalHistory", "Unable to delete the local history ({0})", &[&error.to_string()]));
                 }
                 workbench.local_history_changed(cx);
             });
@@ -548,7 +548,7 @@ impl Workbench {
                 drop(settings);
                 let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
                 if let Err(error) = local_history::add_entry(&self.history_home(), &uri_string(&file.0, &file.1), &file.1, Some(&source), None, timestamp, &limits) {
-                    self.notify_error(format!("Unable to create a local history entry for '{}' ({error})", file.1.display()));
+                    self.notify_error(crate::nls::localize_args("rscode/workbench/errors#createLocalHistoryEntry", "Unable to create a local history entry for '{0}' ({1})", &[&file.1.to_string_lossy(), &error.to_string()]));
                 }
                 self.local_history_changed(cx);
             }

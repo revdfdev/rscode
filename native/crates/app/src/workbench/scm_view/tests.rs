@@ -812,6 +812,10 @@ fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
     assert_eq!(input(cx).0, format!("input|input|{directory}|{path}"));
 
     clear(cx);
+    insert(vec![json!({ "snippet": "$TM_DIRECTORY_BASE|$RELATIVE_FILEPATH|$CURSOR_NUMBER|${WORKSPACE_NAME:no folder}" })], cx);
+    assert_eq!(input(cx).0, format!("scm0|{path}|1|no folder"));
+
+    clear(cx);
     insert(vec![], cx);
     let labels = workbench.read_with(cx, |workbench, _| {
         let picker = workbench.quick_inputs.current().expect("the snippet picker");
@@ -1495,6 +1499,7 @@ fn scm_repositories_pane_virtualizes_offscreen_rows(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("scm-repositories-row-0").is_some(), "top repository row is drawn");
     assert!(cx.debug_bounds("scm-repositories-row-59").is_none(), "offscreen bottom repository row is virtualized");
+    assert!(cx.debug_bounds("scm-repositories-row-30").is_none(), "a row below the pane but within the window's height is virtualized");
 
     workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-repositories"), gpui::point(0., 1e6), cx));
     draw(cx);

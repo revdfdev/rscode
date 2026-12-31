@@ -393,7 +393,7 @@ fn complete_merge_is_gits_floating_button_over_a_conflicted_result(cx: &mut Test
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[git])));
     let actions = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| workbench.floating_menu_actions(workbench.merge_result().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>())
+        workbench.update_in(cx, |workbench, window, _| workbench.floating_menu_actions(workbench.merge_result().unwrap(), &workbench.key_context(window)).into_iter().map(|action| action.command).collect::<Vec<_>>())
     };
     assert!(actions(cx).is_empty(), "no Complete Merge outside a git merge");
     assert!(cx.debug_bounds("merge-complete").is_none(), "the result title has no Complete Merge of its own");

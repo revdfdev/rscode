@@ -340,6 +340,24 @@ impl Workbench {
         }
     }
 
+    /// The most height the body of view `id` has in the panes laid out for this frame; the window's while they are
+    /// side by side.
+    pub(super) fn pane_body_height(&self, id: &str, window: &Window) -> f32 {
+        let window_height = f32::from(window.viewport_size().height);
+        let containers = [&self.explorer_panes, &self.scm_panes].into_iter().chain(self.generated_panes.values());
+        let heights = containers.filter_map(|panes| {
+            let view = panes.view.as_ref()?;
+            let index = view.ids().iter().position(|&pane| pane == id)?;
+            if view.is_horizontal() {
+                return Some(window_height);
+            }
+            let size = view.sizes()[index];
+            // A lone view is merged into its container and fills it, whatever its pane's size.
+            Some(if view.ids().len() == 1 { size.max(view.height()) } else { size })
+        });
+        heights.reduce(f32::max).unwrap_or(window_height)
+    }
+
     pub(super) fn panes_laid_out(&self, container: PaneContainer) -> bool {
         matches!(container, PaneContainer::Explorer | PaneContainer::Scm) || self.generated_panes.contains_key(container.container_id())
     }

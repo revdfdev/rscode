@@ -56,6 +56,9 @@ if (import.meta.main) {
 	writeMessageWhitespace(written, index);
 	const packs = [...(await Promise.all(packIds.map(languagePack))), ...ownPacks];
 
+	const missing = missingTexts(sources, packs.map(pack => ({ locale: pack.locale, contents: withGaps(pack.contents, packGaps[pack.locale]) })));
+	if (missing.length) throw new Error(`keys without a text in a language:\n${missing.join('\n')}`);
+
 	const rows = packs.map(pack => ({
 		label: pack.name,
 		done: coverage(sites, withGaps(pack.contents, packGaps[pack.locale])).translated,
@@ -71,7 +74,7 @@ if (import.meta.main) {
 		'',
 		'<details><summary>Language packs and counting method</summary>',
 		'',
-		`The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code ${version}. It skips extension text and parts marked removed or inapplicable. It flags ${matched - routed.length} possible missing lookups and excludes ${review} strings that match no upstream message. Microsoft's packs are older than VS Code ${version}: RSCode ships the texts they lack in [pack-gaps.json](native/crates/app/src/nls/pack-gaps.json), and the bars count them. Run \`bun port/tools/translation/readme-translation.ts --inventory\` to see each use.`,
+		`The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code ${version}. It skips extension text and parts marked removed or inapplicable. It flags ${matched - routed.length} possible missing lookups and excludes ${review} strings that match no upstream message. Microsoft's packs are older than VS Code ${version}: RSCode ships the texts they lack, and those of its own messages, in [pack-gaps.json](native/crates/app/src/nls/pack-gaps.json), and the bars count them. Run \`bun port/tools/translation/readme-translation.ts --inventory\` to see each use.`,
 		'',
 		...packs.map((pack, i) => `- ${pack.name} (\`${pack.locale}\`, v${pack.version}) · ${rows[i].done} of ${routed.length} sites${added[i] ? `, ${added[i]} of them from RSCode` : ''}`),
 		'',
@@ -182,6 +185,16 @@ async function languagePack(id: string) {
 	return { name: localization.localizedLanguageName, locale: localization.languageId, version: manifest.version, contents };
 }
 
+// The keys the sources name that a language has no text for, whether or not the inventory counts their use.
+export function missingTexts(sources: { text: string }[], packs: { locale: string; contents: Record<string, Record<string, string>> }[]) {
+	const keys = new Set(sources.flatMap(({ text }) => [...text.matchAll(/"((?:vs|rscode)\/[\w/.-]+#[^"{}]+)"/g)].map(match => match[1])));
+	return [...keys].flatMap(id => {
+		const [module, key] = [id.slice(0, id.indexOf('#')), id.slice(id.indexOf('#') + 1)];
+		const locales = packs.filter(pack => !pack.contents[module]?.[key]).map(pack => pack.locale);
+		return locales.length ? [`${id}: ${locales.join(', ')}`] : [];
+	});
+}
+
 // app/src/nls.rs `fill_gaps`: a text of the pack wins.
 export function withGaps(contents: Record<string, Record<string, string>>, gaps: Record<string, Record<string, string>> = {}) {
 	const filled = { ...contents };
@@ -192,7 +205,7 @@ export function withGaps(contents: Record<string, Record<string, string>>, gaps:
 }
 
 // The packs the port ships as built-in extensions: languages VS Code has no pack for (port/notes.md "Built-in extensions").
-function ownLanguagePacks() {
+export function ownLanguagePacks() {
 	const extensions = join(root, 'extensions/builtin');
 	return readdirSync(extensions)
 		.filter(name => name.startsWith('language-pack-'))

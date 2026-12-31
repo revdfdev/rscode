@@ -1,7 +1,7 @@
 //! Main-thread side of one extension host session: init data, the startup calls the
 //! workbench's MainThread* actors make, and a dispatcher for requests from the host.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -240,7 +240,19 @@ pub struct SessionLog {
     pub activated: Vec<String>,
     /// Lowercase ids of extensions whose activation started (`$onWillActivateExtension`).
     pub activation_started: HashSet<String>,
-    pub console: Vec<String>,
+    /// The last `CONSOLE_LINES` console lines, for the probe and the tests. Every line also goes to stderr.
+    pub console: VecDeque<String>,
+}
+
+const CONSOLE_LINES: usize = 1000;
+
+impl SessionLog {
+    fn console_line(&mut self, line: String) {
+        if self.console.len() == CONSOLE_LINES {
+            self.console.pop_front();
+        }
+        self.console.push_back(line);
+    }
 }
 
 pub struct Session {
@@ -829,12 +841,12 @@ impl Session {
                 let message = arg(0);
                 let text = format_console_entry(&message);
                 eprintln!("{text}");
-                self.log.console.push(format!("[{}] {text}", message["severity"].as_str().unwrap_or("log")));
+                self.log.console_line(format!("[{}] {text}", message["severity"].as_str().unwrap_or("log")));
             }
             ("MainThreadErrors", "$onUnexpectedError") => {
                 let text = error_text(&arg(0));
                 eprintln!("[exthost] unexpected error: {text}");
-                self.log.console.push(format!("[unexpected] {text}"));
+                self.log.console_line(format!("[unexpected] {text}"));
             }
             ("MainThreadLogger", "$log") => {
                 let file = arg(0)["path"].as_str().unwrap_or_default().to_owned();
@@ -1125,5 +1137,16 @@ mod tests {
         }
         assert_eq!(session.results.len(), 1);
         assert!(session.unawaited.is_empty());
+    }
+
+    #[test]
+    fn the_console_log_keeps_its_last_thousand_lines() {
+        let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        for index in 0..=CONSOLE_LINES {
+            session.handle_host_request("MainThreadErrors", "$onUnexpectedError", &[Arg::Json(json!({ "message": format!("error {index}") }))]);
+        }
+        assert_eq!(session.log.console.len(), CONSOLE_LINES);
+        assert_eq!((session.log.console.iter().next().map(String::as_str), session.log.console.iter().last().map(String::as_str)), (Some("[unexpected] error 1"), Some("[unexpected] error 1000")));
     }
 }

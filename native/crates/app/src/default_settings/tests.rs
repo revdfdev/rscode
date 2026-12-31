@@ -157,3 +157,17 @@ fn localized_core_settings_keep_enum_order_and_untranslated_options() {
     assert_eq!(options[0], original[0]);
     assert_eq!(options[2..], original[2..]);
 }
+
+/// port-settings.json's own settings, whose keys start with `rscode/`.
+#[test]
+fn the_port_s_own_settings_are_described_in_the_display_language() {
+    let registry = Registry::core();
+    let gaps = crate::nls::test_pack::gaps("pl");
+    let _pack = crate::nls::test_pack::set(gaps.clone());
+    for key in ["extensions.stores", "window.appIcon", "window.glass.blur", "window.glass.opacity"] {
+        let setting = super::parse_setting(key, registry.property(key).unwrap(), Target::UserLocal).unwrap();
+        assert_eq!(setting.description.join("\n"), gaps["rscode/configuration"][key].as_str().unwrap());
+    }
+    let options = super::parse_setting("window.appIcon", registry.property("window.appIcon").unwrap(), Target::UserLocal).unwrap().enum_descriptions.unwrap();
+    assert_eq!(options[1], "Trzy pochylone gradientowe paski z wcięciami jak wiersze kodu, na czarnym tle.");
+}

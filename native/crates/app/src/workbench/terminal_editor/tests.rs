@@ -1202,6 +1202,29 @@ fn create_extension_terminal_editor(workbench: &mut Workbench, ext_host_id: &str
     workbench.active_terminal_editor().expect("a view column opens a terminal editor")
 }
 
+/// terminalEnvironment.ts `getCwd`: a `Uri` cwd gives its `fsPath`, because Windows cannot start a shell in
+/// the URI's own `/c:/...` path.
+#[gpui::test]
+fn an_extension_terminal_starts_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    let (folder, share) = if cfg!(windows) { (r"c:\my project", r"\\server\share\project") } else { ("/my project", "//server/share/project") };
+    let folder_path = if cfg!(windows) { "/c:/my project" } else { "/my project" };
+    let cases = [
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "", "path": folder_path }), folder),
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "server", "path": "/share/project" }), share),
+        (serde_json::json!(folder), folder),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (index, (cwd, expected)) in cases.into_iter().enumerate() {
+            let config = serde_json::json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": 2, "cwd": cwd });
+            let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(format!("ext-{index}")), config] };
+            drop(workbench.handle_terminal_request(request, window, cx));
+            let id = workbench.active_terminal_editor().expect("the terminal opens in the editor area");
+            assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.cwd, Path::new(expected));
+        }
+    });
+}
+
 /// `Terminal.show(preserveFocus)` of the extension host.
 fn show_extension_terminal(workbench: &mut Workbench, ext_host_id: &str, preserve_focus: bool, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) {
     let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$show".into(), args: vec![serde_json::json!(ext_host_id), serde_json::json!(preserve_focus)] };

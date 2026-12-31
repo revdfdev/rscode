@@ -6,7 +6,7 @@ use config::service::{Settings, Target};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
-use super::{BRIDGE_EXTENSIONS_CHANGED, RESTRICTED_MODE};
+use super::{BRIDGE_EXTENSIONS_CHANGED, restricted_mode_message};
 use crate::commands::Outcome;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
@@ -213,7 +213,7 @@ fn restricted_mode_runs_no_zed_code(cx: &mut TestAppContext) {
     });
     let request = json!({ "extensionId": "zed.fixture", "server": "fixture-ls" });
     for command in ["_zed.completionLabels", "_zed.debugAdapter", "_zed.languageServerCommand", "_zed.languageServerInitializationOptions", "_zed.languageServerSchemas", "_zed.languageServerWorkspaceConfiguration"] {
-        assert_eq!(run(&workbench, cx, command, request.clone()), Err(json!(RESTRICTED_MODE)), "{command}");
+        assert_eq!(run(&workbench, cx, command, request.clone()), Err(json!(restricted_mode_message())), "{command}");
     }
     workbench.read_with(cx, |workbench, _| assert!(workbench.zed_code.instances.is_empty(), "no instance was made"));
 }

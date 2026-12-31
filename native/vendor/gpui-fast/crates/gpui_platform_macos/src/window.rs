@@ -459,6 +459,10 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
             window_did_exit_fullscreen as extern "C" fn(_, Sel, *mut AnyObject),
         );
         decl.add_method(
+            sel!(windowWillMove:),
+            window_will_move as extern "C" fn(_, Sel, *mut AnyObject),
+        );
+        decl.add_method(
             sel!(windowDidMove:),
             window_did_move as extern "C" fn(_, Sel, *mut AnyObject),
         );
@@ -691,7 +695,7 @@ pub(crate) struct MacWindowState {
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
     last_key_equivalent: Option<KeyDownEvent>,
-    last_left_mouse_down_event: Option<Retained<AnyObject>>,
+    pub(crate) last_left_mouse_down_event: Option<Retained<AnyObject>>,
     synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
     native_titlebar_visible: bool,
@@ -3042,6 +3046,17 @@ fn is_ime_input_source_active(_: MainThreadMarker) -> bool {
     }
 }
 
+fn should_send_printable_key_to_ime(keystroke: &Keystroke) -> bool {
+    keystroke
+        .key_char
+        .as_ref()
+        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.function
+        && !keystroke.modifiers.platform
+}
+
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -3102,15 +3117,10 @@ extern "C" fn handle_key_event(
             // multi-stroke keybindings like `jj` from intercepting keys that the IME should compose
             // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
             // it calls `doCommandBySelector:` which routes it back to keybinding matching.
+            // Also exclude Option (alt) so Option/Shift+Option keybindings resolve before
+            // falling back to AppKit text input when a CJK IME input source is active.
             let is_ime_printable_key = !is_composing
-                && key_down_event
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-                && !key_down_event.keystroke.modifiers.control
-                && !key_down_event.keystroke.modifiers.function
-                && !key_down_event.keystroke.modifiers.platform
+                && should_send_printable_key_to_ime(&key_down_event.keystroke)
                 && main_thread_marker().is_some_and(is_ime_input_source_active)
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
@@ -3199,6 +3209,9 @@ extern "C" fn handle_key_event(
 pub(crate) extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
     let window_state = unsafe { get_window_state(this) };
     let weak_window_state = Rc::downgrade(&window_state);
+    if crate::fast::composition::continue_window_move(&window_state, native_event) {
+        return;
+    }
     let mut lock = window_state.as_ref().lock();
     if crate::fast::composition::native_event_observed(&lock, native_event) {
         return;
@@ -3537,6 +3550,11 @@ fn ns_error_description(error: *mut AnyObject) -> String {
         let description: *mut AnyObject = msg_send![error, localizedDescription];
         description.to_str().to_owned()
     }
+}
+
+extern "C" fn window_will_move(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    let window_state = unsafe { get_window_state(this) };
+    crate::fast::composition::window_move_began(&window_state);
 }
 
 extern "C" fn window_did_move(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -4580,5 +4598,38 @@ mod tests {
                 .expect("test screen description ivar")
                 .load::<*mut AnyObject>(screen)
         }
+    }
+
+    #[test]
+    fn ime_printable_key_excludes_option_shortcuts() {
+        let plain = Keystroke {
+            modifiers: Modifiers::none(),
+            key: "a".into(),
+            key_char: Some("a".into()),
+        };
+        let shifted = Keystroke {
+            modifiers: Modifiers::shift(),
+            key: "a".into(),
+            key_char: Some("A".into()),
+        };
+        let option_g = Keystroke {
+            modifiers: Modifiers::alt(),
+            key: "g".into(),
+            key_char: Some("©".into()),
+        };
+        let shift_option_o = Keystroke {
+            modifiers: Modifiers {
+                shift: true,
+                alt: true,
+                ..Modifiers::none()
+            },
+            key: "o".into(),
+            key_char: Some("Ø".into()),
+        };
+
+        assert!(should_send_printable_key_to_ime(&plain));
+        assert!(should_send_printable_key_to_ime(&shifted));
+        assert!(!should_send_printable_key_to_ime(&option_g));
+        assert!(!should_send_printable_key_to_ime(&shift_option_o));
     }
 }

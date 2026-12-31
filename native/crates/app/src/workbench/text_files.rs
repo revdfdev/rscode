@@ -233,14 +233,15 @@ impl Workbench {
 
     /// The file's bytes, with its stat kept for the save conflict check: a file resolved without a tab needs it too.
     pub(super) fn read_bytes(&mut self, scheme: &str, path: &Path) -> std::io::Result<Vec<u8>> {
-        files::unc::check_unc_access(path)?;
-        // Before the read: a write in between then fails the next save instead of being overwritten.
-        let stat = stat(path);
-        let bytes = std::fs::read(path)?;
+        let (stat, bytes) = read_with_stat(path)?;
+        self.keep_stat(scheme, path, stat);
+        Ok(bytes)
+    }
+
+    pub(super) fn keep_stat(&mut self, scheme: &str, path: &Path, stat: Option<Stat>) {
         if let Some(stat) = stat {
             self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
-        Ok(bytes)
     }
 
     /// A file editor's model as `TextFileEditor.setInput` resolves it: a file over `workbench.editorLargeFileConfirmation`
@@ -647,7 +648,7 @@ impl Workbench {
     pub(super) fn reserve_draft_close(&mut self, origin: &Rc<CloseOrigin>) -> bool {
         self.text_files.closing_drafts.retain(|save| save.strong_count() > 0);
         if self.text_files.closing_drafts.iter().filter_map(Weak::upgrade).any(|save| save.path == origin.path && save.is_current(self)) {
-            self.notify_error("This draft is already being saved.");
+            self.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#draftSaving", "This draft is already being saved.", &[]));
             return false;
         }
         self.text_files.closing_drafts.push(Rc::downgrade(origin));
@@ -703,10 +704,10 @@ impl Workbench {
             Err(error) => {
                 let reason = match error {
                     SaveError::Other(text) => text,
-                    SaveError::ModifiedSince => "The destination changed on disk.".to_string(),
-                    _ => "The destination is not writable.".to_string(),
+                    SaveError::ModifiedSince => crate::nls::localize_args("rscode/workbench/textFiles#destinationChanged", "The destination changed on disk.", &[]),
+                    _ => crate::nls::localize_args("rscode/workbench/textFiles#destinationNotWritable", "The destination is not writable.", &[]),
                 };
-                self.notify_error(format!("Could not save '{}'. {reason}", target.display()));
+                self.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#couldNotSave", "Could not save '{0}'. {1}", &[&target.to_string_lossy(), &reason]));
                 false
             }
         };
@@ -716,7 +717,7 @@ impl Workbench {
 
     fn close_destination_unavailable(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-        self.notify_error(format!("Cannot safely save '{name}' while closing. The destination is open, read-only, or has changed. Try Save As or choose a different destination."));
+        self.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#destinationUnavailable", "Cannot safely save '{0}' while closing. The destination is open, read-only, or has changed. Try Save As or choose a different destination.", &[&name]));
     }
 
     /// `doSaveAsTextFile` and `editorService.saveAs`: the target's model takes the source's text, encoding, more
@@ -1223,6 +1224,14 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
         true => Ok(()),
         false => Err(SaveError::Other(String::from_utf8_lossy(&output.stderr).trim().to_string())),
     }
+}
+
+/// A file's bytes and the stat to keep with them, for a read off the main thread.
+pub(super) fn read_with_stat(path: &Path) -> std::io::Result<(Option<Stat>, Vec<u8>)> {
+    files::unc::check_unc_access(path)?;
+    // Before the read: a write in between then fails the next save instead of being overwritten.
+    let stat = stat(path);
+    Ok((stat, std::fs::read(path)?))
 }
 
 pub(super) fn stat(path: &Path) -> Option<Stat> {

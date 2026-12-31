@@ -29,7 +29,7 @@ unimplemented = "deny"
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 # Tree-sitter with its wasm grammar loader on wasmtime; wasmtime stays at the 48.x tree-sitter's C API pins, so Cargo builds one copy.
 tree-sitter = { version = "0.27.3", features = ["wasm"] }
 wasmtime = { version = "48.0.12", default-features = false }

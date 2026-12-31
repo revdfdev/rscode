@@ -2148,6 +2148,15 @@ impl App {
         self.platform.write_clipboard_format(format, data, beside_text)
     }
 
+    /// Keeps `item`, which the app is about to put on the clipboard through another connection of its own to the
+    /// display server, and returns the MIME type to offer beside it: an offer with that type is read as `item`, as this
+    /// thread cannot wait for data it has to write itself. `None` where the platform has no such connection. Only
+    /// available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn mirror_clipboard(&self, item: ClipboardItem) -> Option<String> {
+        self.platform.mirror_clipboard(item)
+    }
+
     /// Reads the clipboard's data under the MIME type (on Windows the clipboard format) `format`. Only available on
     /// Linux and Windows.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]

@@ -164,6 +164,11 @@ pub(crate) fn guess_compositor() -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn missing_display() -> bool {
+    std::env::var_os("GPUI_HEADLESS").is_none() && guess_compositor() == "headless"
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -256,6 +261,11 @@ fn main() -> anyhow::Result<()> {
     }
     if launch::send_to_running_instance(&socket, &args, &working_dir) {
         return Ok(());
+    }
+    // A shell without a display can forward to an existing window, but must not claim the socket itself.
+    #[cfg(target_os = "linux")]
+    if missing_display() {
+        anyhow::bail!("Missing X server or $DISPLAY");
     }
     let launches = launch::listen(&socket);
     #[cfg(unix)]
@@ -366,8 +376,8 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        #[cfg(target_os = "macos")]
-        workbench::watch_macos_quit(cx);
+        // The Dock on macOS and the session end on Windows quit through the app's quit callback, not the workbench's Quit command.
+        workbench::watch_app_quit(cx);
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
@@ -405,6 +415,8 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
+    // What the extensions stored in `deactivate`.
+    storage::flush_all();
     Ok(())
 }
 

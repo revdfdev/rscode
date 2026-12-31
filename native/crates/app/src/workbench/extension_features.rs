@@ -37,7 +37,7 @@ const FEATURES: [Feature; 18] = [
     ("views", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#views"), "Views")),
     ("authentication", || localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authentication"), "Authentication")),
     ("notebooks", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebooks"), "Notebooks")),
-    (LANGUAGE_SERVERS, || "Language Servers".into()),
+    (LANGUAGE_SERVERS, || localize_key(Some("rscode/workbench/extensions#languageServers"), "Language Servers")),
     ("notebookRenderer", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebookRenderer"), "Notebook Renderers")),
 ];
 

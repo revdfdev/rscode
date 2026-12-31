@@ -1473,6 +1473,7 @@ impl Workbench {
         let source = self.source_cell(entry, index, row_active, highlight, cx);
         div()
             .id(("keybinding-row", index))
+            .debug_selector(move || format!("keybinding-row-{index}"))
             .h(px(height))
             .flex()
             .items_center()
@@ -1495,6 +1496,8 @@ impl Workbench {
                     && let Some(entry) = workbench.keybindings_editor.entries.get(index).cloned()
                 {
                     workbench.define_keybinding(entry, false, window, cx);
+                    // The press would focus the table around the row and take the focus from the define widget.
+                    window.prevent_default();
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event, window, cx| workbench.show_keybinding_context_menu(index, event, window, cx)))

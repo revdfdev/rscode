@@ -88,7 +88,7 @@ impl OpenEditor {
 
     /// The comment tokens of the language at a position (`tokenizeIfCheap` and `getLanguageIdAtPosition`), an
     /// embedded one included.
-    fn comments_at<'a>(&self, languages: &'a Languages, line: usize, column: usize) -> Comments<'a> {
+    pub(crate) fn comments_at<'a>(&self, languages: &'a Languages, line: usize, column: usize) -> Comments<'a> {
         let text = &self.document().lines[line];
         let offset = text.char_indices().nth(column).map_or(text.len(), |(offset, _)| offset);
         match self.document().tokens.language_at_if_cheap(&self.document().lines, line, offset) {

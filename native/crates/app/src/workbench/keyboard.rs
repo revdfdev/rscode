@@ -929,7 +929,7 @@ impl Workbench {
         if !file.exists() {
             let created = file.parent().map_or(Ok(()), std::fs::create_dir_all);
             if let Err(error) = created.and_then(|_| std::fs::write(&file, crate::keybinding_editing::empty_content())) {
-                return Outcome::error(format!("writing {}: {error}", file.display()));
+                return Outcome::error(crate::nls::localize_args("rscode/workbench/errors#write", "Unable to write '{0}': {1}", &[&file.to_string_lossy(), &error.to_string()]));
             }
         }
         if self.setting("workbench.settings.openDefaultKeybindings") == json!(true) {

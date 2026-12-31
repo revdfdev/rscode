@@ -203,6 +203,8 @@ impl Webview {
     }
 
     pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
+        #[cfg(target_os = "linux")]
+        self.native.trust_resource_roots(&roots);
         *self.resources.roots.borrow_mut() = roots;
     }
 
@@ -433,6 +435,26 @@ pub fn resource_uri(host: &str, decoded_path: &str, decoded_query: &str) -> Opti
     Some(files::Resource { scheme: scheme.to_owned(), authority: decode_authority(encoded_authority), path: decoded_path.to_owned(), query: decoded_query.to_owned() })
 }
 
+/// The host `asWebviewUri` gives a resource of `root`, lowercase as WebKit sends it: `{scheme}+{authority}` with the
+/// authority as webview.ts `encodeAuthority` writes it, under RESOURCE_AUTHORITY.
+#[cfg(any(target_os = "linux", test))]
+pub fn resource_host(root: &files::Resource) -> String {
+    format!("{}+{}.{RESOURCE_AUTHORITY}", root.scheme, encode_authority(&root.authority)).to_ascii_lowercase()
+}
+
+/// webview.ts `encodeAuthority`: an ASCII letter or digit stays, any other UTF-16 code unit is `-` and four hex digits.
+#[cfg(any(target_os = "linux", test))]
+fn encode_authority(authority: &str) -> String {
+    let mut encoded = String::with_capacity(authority.len());
+    for unit in authority.encode_utf16() {
+        match char::from_u32(unit.into()).filter(char::is_ascii_alphanumeric) {
+            Some(character) => encoded.push(character),
+            None => encoded.push_str(&format!("-{unit:04x}")),
+        }
+    }
+    encoded
+}
+
 /// webview.ts `decodeAuthority`: each `-` and four hex digits is the character of that code.
 fn decode_authority(encoded: &str) -> String {
     let mut decoded = String::new();
@@ -612,10 +634,11 @@ pub fn theme_data(theme: &Theme, theme_label: &str, editor: &Value, underline_li
     let font_size = editor["fontSize"].as_f64().filter(|size| *size != 0.).unwrap_or(12.);
     styles.insert("vscode-editor-font-size".into(), json!(format!("{font_size}px")));
     styles.insert("text-link-decoration".into(), json!(if underline_links { "underline" } else { "none" }));
-    for id in include_str!("webview/color_ids.txt").lines() {
+    // `getColorRegistry().getColors()`: the core colors and those that extensions contribute.
+    for id in include_str!("webview/color_ids.txt").lines().chain(theme.extension_color_ids()) {
         if let Some(color) = theme.color(id) {
-            // colorUtils.ts `asCssVariableName`: every dot.
-            styles.insert(format!("vscode-{}", id.replace('.', "-")), json!(css_color(color)));
+            // Only the first dot, unlike `asCssVariableName`: GitLens reads `--vscode-gitlens-decorations\.branchAheadForegroundColor`.
+            styles.insert(format!("vscode-{}", id.replacen('.', "-", 1)), json!(css_color(color)));
         }
     }
     for (id, value) in SIZES {
@@ -767,7 +790,15 @@ const BRIDGE_SCRIPT: &str = concat!(
     }
     port = transfer[0];
     port.onmessage = e => {
+      // The page already received keyup. Only did-keydown feeds the workbench's keybindings.
+      if (e.data.channel === 'did-keyup') {
+        return;
+      }
       const { channel, data } = e.data;
+      // webviewElement.ts relays mouse activity to the outer DOM window. GPUI has no listener for it.
+      if (channel === 'did-mouse-move') {
+        return;
+      }
       native.postMessage(JSON.stringify({ channel, data: channel === 'onmessage' ? serialize(data.message) : data }));
     };
     native.postMessage(JSON.stringify({ channel: 'webview-ready', data: message.data }));
@@ -992,6 +1023,21 @@ mod tests {
     }
 
     #[test]
+    fn a_root_s_resource_host_is_the_one_as_webview_uri_gives_its_resources() {
+        let resource = |scheme: &str, authority: &str, path: &str| files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() };
+        assert_eq!(resource_host(&resource("file", "", "/w")), "file+.vscode-resource.vscode-cdn.net");
+        assert_eq!(resource_host(&resource("memfs", "my-host", "/")), "memfs+my-002dhost.vscode-resource.vscode-cdn.net");
+        assert_eq!(resource_host(&resource("vscode-remote", "wsl+x", "/")), "vscode-remote+wsl-002bx.vscode-resource.vscode-cdn.net");
+        // A code unit past ASCII, and each half of a surrogate pair, as `charCodeAt` gives them.
+        assert_eq!(resource_host(&resource("memfs", "é😀", "/")), "memfs+-00e9-d83d-de00.vscode-resource.vscode-cdn.net");
+        // resource_uri reads the root back from its host.
+        for root in [resource("file", "", "/w"), resource("memfs", "my-host", "/a"), resource("vscode-remote", "wsl+x", "/a")] {
+            let back = resource_uri(&resource_host(&root), &root.path, "").expect("a resource host");
+            assert_eq!((back.scheme, back.authority), (root.scheme, root.authority));
+        }
+    }
+
+    #[test]
     fn maps_resource_urls_to_resources_inside_the_roots() {
         let resource = |scheme: &str, authority: &str, path: &str| files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() };
         assert_eq!(resource_uri("file+.vscode-resource.vscode-cdn.net", "/w/a b.png", ""), Some(resource("file", "", "/w/a b.png")));
@@ -1114,6 +1160,29 @@ mod tests {
             let customized = styles(&theme);
             let values: Vec<_> = keys.iter().map(|key| customized[format!("vscode-editor-{key}")].as_str().unwrap().to_owned()).collect();
             assert_eq!(values, ["#123456", "#ffffff", "rgba(35, 69, 103, 0.5)", "#eeeeee"], "{id}");
+        }
+    }
+
+    /// themeing.ts `getWebviewThemeData` exports the whole color registry, the `contributes.colors` of extensions
+    /// included, with the first dot of an id replaced (rscode#1944).
+    #[test]
+    fn webviews_get_the_colors_that_extensions_contribute() {
+        let root = std::path::Path::new(env!("VSCODE_SRC")).join("extensions");
+        let scan = |name: &str| exthost::scan::scan_extension(&root.join(name), true).unwrap();
+        let (defaults, git) = (scan("theme-defaults"), scan("git"));
+        let mut gitlens = git.clone();
+        let color = json!({ "id": "gitlens.decorations.branchAheadForegroundColor", "description": "", "defaults": { "dark": "#010203", "light": "#040506" } });
+        gitlens.description = std::sync::Arc::new(json!({ "contributes": { "colors": [color] } }));
+        // git's values are the reference's, port/fixtures/theme-colors.
+        for (id, added, dotted) in [("Dark Modern", "#81b88b", "#010203"), ("Light Modern", "#587c0c", "#040506")] {
+            let mut theme = crate::theme::load_theme(&[defaults.clone(), git.clone(), gitlens.clone()], id).unwrap();
+            let styles = |theme: &Theme| theme_data(theme, id, &json!({}), false, false)["styles"].clone();
+            let exported = styles(&theme);
+            assert_eq!(exported["vscode-gitDecoration-addedResourceForeground"], added, "{id}");
+            assert_eq!(exported["vscode-gitlens-decorations.branchAheadForegroundColor"], dotted, "{id}");
+            assert!(exported["vscode-editorBracketHighlight-unexpectedBracket.foreground"].is_string(), "{id}: a core color with two dots");
+            theme.set_customizations(&json!({ "gitDecoration.addedResourceForeground": "#123456" }), &json!({}));
+            assert_eq!(styles(&theme)["vscode-gitDecoration-addedResourceForeground"], "#123456", "{id}");
         }
     }
 }

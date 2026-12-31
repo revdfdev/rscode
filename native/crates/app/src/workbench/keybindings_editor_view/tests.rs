@@ -417,3 +417,22 @@ fn the_define_widget_records_a_held_modifier_until_the_next_key(cx: &mut TestApp
     cx.simulate_modifiers_change(gpui::Modifiers::default());
     assert_eq!(recorded(&workbench, cx), "ctrl+shift+k", "a modifier going up records nothing");
 }
+
+/// keybindingsEditor.ts `onDidOpen`: a double click on a row opens the define widget, and the widget has the focus and
+/// records the keys (rscode#1780).
+#[gpui::test]
+fn a_double_click_on_a_row_defines_its_keybinding(cx: &mut TestAppContext) {
+    let (workbench, cx, _file) = keybindings_editor_window(cx, "define-double-click", "");
+    search(&workbench, "@command:workbench.action.clearCommandHistory", cx);
+    let row = cx.debug_bounds("keybinding-row-0").expect("the search shows one row").center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: row, modifiers: gpui::Modifiers::none(), click_count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: row, modifiers: gpui::Modifiers::none(), click_count });
+    }
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "a double click opens the define widget");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.keybindings_editor.define_focus.is_focused(window)), "the define widget has the focus");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k"));
+    let chords = workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.as_ref().unwrap().chords.clone());
+    assert_eq!(chords, parse_keybinding(&crate::keybindings::primary_keys("secondary-k").replace('-', "+")));
+}

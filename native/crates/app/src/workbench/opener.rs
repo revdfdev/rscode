@@ -263,7 +263,7 @@ async fn open_in_editor(workbench: &WeakEntity<Workbench>, uri: Uri, open_to_sid
     };
     if let Err(error) = result {
         let _ = workbench.update(cx, |workbench, cx| {
-            workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+            workbench.notify_error(error["message"].as_str().map_or_else(|| crate::nls::localize_args("rscode/workbench/errors#openEditor", "Unable to open the editor", &[]), str::to_owned));
             cx.notify();
         });
     }

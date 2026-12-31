@@ -33,7 +33,7 @@ use crate::recently_opened;
 use crate::update::State;
 
 /// GTK 3 Adwaita's `menubar > menuitem`: a 16px minimum height and 4px of padding above and below.
-const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
+pub(super) const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
 const APP_ICON_WIDTH: f32 = 35.;
 /// The glass button's room after the menu bar: its 4px margin, 2×5px padding and 16px icon.
 const GLASS_BUTTON_WIDTH: f32 = 30.;
@@ -441,7 +441,7 @@ impl Workbench {
     /// (`GLASS_BUTTON_BAR`), so Tab focuses it, Enter and Space press it, and the `glass.showMenu` command opens the
     /// same menu from the keyboard.
     fn glass_button(&self, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = crate::nls::localize_key(None, "Glass Transparency and Blur").into_owned();
+        let label = crate::nls::localize_args("rscode/workbench/glass#button", "Glass Transparency and Blur", &[]);
         let button = div()
             .id("glass-settings")
             .debug_selector(|| "glass-settings".into())

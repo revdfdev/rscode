@@ -144,7 +144,7 @@ fn add_format_picker(panel: &NSSavePanel, filters: &[(String, Vec<String>)], typ
     let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., 200., 32.));
     let label = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(0., 0., 60., 22.));
     label.setEditable(false);
-    label.setStringValue(&NSString::from_str("Format:"));
+    label.setStringValue(&NSString::from_str(&crate::nls::localize_args("rscode/workbench/fileDialog#format", "Format:", &[])));
     label.setBordered(false);
     label.setBezeled(false);
     label.setDrawsBackground(false);

@@ -40,7 +40,8 @@ reviews:
     allow_author_approval: false
     # No max_security_risk: it withholds approval from every pull request that gets no security architecture review.
     overrides:
-      # What runs with repository secrets, reaches users as a signed build, or steers this review: a person approves.
+      # What runs with repository secrets, reaches users as a signed build, picks the tests behind `CI passed`, or steers
+      # this review: a person approves.
       - enabled: false
         paths:
           - ".coderabbit.yaml"
@@ -49,6 +50,7 @@ reviews:
           - "native/crates/app/src/update.rs"
           - "native/crates/app/src/update/**"
           - "port/product.json"
+          - "port/tools/ci/**"
           - "port/tools/macos/macos-sign"
           - "port/tools/macos/macos-signing-secrets"
           - "port/tools/macos/package-app"
@@ -167,7 +169,7 @@ reviews:
         - Flag a claim that the changed code contradicts, and a command, path or symbol that does not exist.
 
   suggested_labels: true
-  # .github/labeler.yml and the review bot already set the layer, area, size and type labels. These need judgement, so they stay suggestions.
+  # The review bot already sets the layer, area, size and type labels. These need judgement, so they stay suggestions.
   auto_apply_labels: false
   labeling_instructions:
     - label: "risk:high"

@@ -155,6 +155,14 @@ fn scm_provider_storage_key(provider: &Provider) -> String {
     }
 }
 
+/// The last answer of `scm_active_resource_context`: whether the groups at `revisions` list the resource.
+struct ActiveResource {
+    scheme: String,
+    path: std::path::PathBuf,
+    revisions: Vec<u64>,
+    has_changes: bool,
+}
+
 /// The view's state besides the model.
 pub struct ScmView {
     pub model: Scm,
@@ -205,6 +213,7 @@ pub struct ScmView {
     reveal_selected: std::cell::Cell<bool>,
     /// The rows of each group, built when its resources or the view mode change rather than in every frame.
     pub(super) row_cache: std::cell::RefCell<super::scm_tree::RowCache>,
+    active_resource: std::cell::RefCell<Option<ActiveResource>>,
 }
 
 impl ScmView {
@@ -240,6 +249,7 @@ impl ScmView {
             revealed_repositories: Vec::new(),
             reveal_selected: std::cell::Cell::new(false),
             row_cache: Default::default(),
+            active_resource: Default::default(),
         }
     }
 }
@@ -306,6 +316,7 @@ impl Workbench {
         match change {
             ScmChange::None => return Outcome::done(),
             ScmChange::Registered(handle) => self.scm_registered(handle, args.get(6).cloned().unwrap_or(Value::Null), cx),
+            ScmChange::HistoryProviderChanged(handle) => self.scm_graph.invalidate_provider(handle),
             ScmChange::Changed => {}
         }
         if method == "$spliceResourceStates" {
@@ -598,7 +609,8 @@ impl Workbench {
     pub(super) fn scm_repository_name(&self, provider: &Provider) -> String {
         let Ok((_, root)) = super::host_requests::uri_parts(&provider.root_uri) else { return provider.label.clone() };
         let root = root.as_path();
-        if let Some(folder) = self.workspace().and_then(|workspace| workspace.folder_of_resource(provider.root_uri["scheme"].as_str().unwrap_or("file"), root)).filter(|folder| folder.fs_path() == root) {
+        let scheme = provider.root_uri["scheme"].as_str().unwrap_or("file");
+        if let Some(folder) = self.workspace().and_then(|workspace| workspace.folders.iter().find(|folder| folder.uri().scheme == scheme && folder.fs_path() == root)) {
             return folder.name.clone();
         }
         root.file_name().map_or_else(|| provider.label.clone(), |name| name.to_string_lossy().into_owned())
@@ -769,18 +781,30 @@ impl Workbench {
     fn scm_active_resource_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(document) = self.editors.pane_editor().map(|editor| editor.document()) else { return };
         let Some(provider) = self.scm_repository_of(&document.scheme, &document.path) else { return };
-        // `key_context` is a hot path (docs/performance.md): only a resource with the editor's file name pays for
-        // `uri_parts`, which turns a Windows `/c:/...` path into the model's `C:\...`. A non-file model's name keeps
-        // its URI's `?query` and `#fragment` (`uri_parts`), so the URI's last segment only has to start it.
+        // mainThreadSCM.ts `MainThreadSCMProvider.id`, not the extension's `id`.
+        context.insert("scmActiveResourceRepository".into(), json!(format!("scm{}", provider.handle)));
+        context.insert("scmActiveResourceHasChanges".into(), json!(self.scm_lists_resource(provider, &document)));
+    }
+
+    /// Whether a group of `provider` lists the document. A frame builds several key contexts, so the resources are
+    /// searched only after they or the document changed.
+    fn scm_lists_resource(&self, provider: &Provider, document: &crate::editor::TextDocument) -> bool {
+        let revisions = || provider.groups.iter().map(|group| group.revision);
+        let mut active = self.scm.active_resource.borrow_mut();
+        if let Some(last) = active.as_ref().filter(|last| last.path == document.path && last.scheme == document.scheme && revisions().eq(last.revisions.iter().copied())) {
+            return last.has_changes;
+        }
+        // Only a resource with the editor's file name pays for `uri_parts`, which turns a Windows `/c:/...` path into
+        // the model's `C:\...`. A non-file model's name keeps its URI's `?query` and `#fragment` (`uri_parts`), so the
+        // URI's last segment only has to start it.
         let name = document.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         let is_resource = |resource: &Resource| {
             resource.uri["path"].as_str().and_then(|path| path.rsplit('/').next()).is_some_and(|segment| name.starts_with(segment))
                 && uri_parts(&resource.uri).is_ok_and(|(scheme, path)| scheme == document.scheme && path == document.path)
         };
         let has_changes = provider.groups.iter().any(|group| group.resources.iter().any(is_resource));
-        context.insert("scmActiveResourceHasChanges".into(), json!(has_changes));
-        // mainThreadSCM.ts `MainThreadSCMProvider.id`, not the extension's `id`.
-        context.insert("scmActiveResourceRepository".into(), json!(format!("scm{}", provider.handle)));
+        *active = Some(ActiveResource { scheme: document.scheme.clone(), path: document.path.clone(), revisions: revisions().collect(), has_changes });
+        has_changes
     }
 
     /// activity.ts `_updateStatusBar`: the active repository's `statusBarCommands` as `status.scm.<index>` entries.
@@ -991,7 +1015,7 @@ impl Workbench {
                 let handle = self.scrollable_handle("scm-list");
                 // shortcut: the input rows count 34px without their validation message, which the margin above the view
                 // makes up for; measure the input rows if a longer one shows.
-                let view = self.list_view_range("scm-list", window);
+                let view = self.list_view_range("scm-list", self.pane_body_height(SCM_CHANGES_VIEW, window));
                 let frame = self.scm_frame_config();
                 let mut rows = ScmRows { rows: Vec::new(), top: 0., selected_span: None, view, base_context, contexts: HashMap::new() };
                 for provider in &providers {
@@ -1525,9 +1549,10 @@ impl Workbench {
 
     /// scm.css `.actions`: `display: none` unless the row is hovered, selected with the list focused, or
     /// `scm.alwaysShowActions` is on. Hidden actions take no width, so the status letter or bubble keeps the shared
-    /// 8px trailing gap; when shown the name truncates before the badge.
-    pub(super) fn scm_inline_actions_row(&self, shown: bool, actions: Div) -> Option<Div> {
-        (shown || self.setting("scm.alwaysShowActions") == json!(true)).then(|| div().flex_shrink_0().flex().child(actions))
+    /// 8px trailing gap; when shown the name truncates before the badge. `actions` builds only then: a frame draws
+    /// dozens of rows and shows the actions of one.
+    pub(super) fn scm_inline_actions_row(&self, shown: bool, actions: impl FnOnce() -> Div) -> Option<Div> {
+        (shown || self.setting("scm.alwaysShowActions") == json!(true)).then(|| div().flex_shrink_0().flex().child(actions()))
     }
 
     /// Updates a row-hover slot and returns whether it changed.
@@ -1564,8 +1589,6 @@ impl Workbench {
     fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, tree_indent: f32, context: Rc<crate::contextkey::KeyContext>, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let collapsed = self.scm.collapsed.contains(&(provider.handle, group.handle));
-        // modernUI padding.css: 2px between a row's inline actions.
-        let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.));
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
         let list_focused = self.scm.list_focus.is_focused(window);
@@ -1599,6 +1622,8 @@ impl Workbench {
         let id = gpui::SharedString::from(format!("scm-group-{}-{}", provider.handle, group.handle));
         let hovered = self.scm.hovered_row.as_ref() == Some(&id);
         let hover_id = id.clone();
+        // modernUI padding.css: 2px between a row's inline actions.
+        let actions = self.scm_inline_actions_row(hovered || (selected && list_focused), || self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.)));
         let menu_context = context.clone();
         let menu_args = vec![Self::group_arg(provider, group)];
         div()
@@ -1631,7 +1656,7 @@ impl Workbench {
             }))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
             .child(div().flex_1().min_w_0().ml(px(3.)).truncate().child(group.label.clone()))
-            .children(self.scm_inline_actions_row(hovered || (selected && list_focused), actions))
+            .children(actions)
             .child(badge)
     }
 
@@ -1649,7 +1674,6 @@ impl Workbench {
             None => path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
         };
         let args = vec![Self::resource_arg(provider, group, resource)];
-        let actions = self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx).gap(px(2.));
         let decoration = self.file_decoration(&path, false);
         // labels.ts titles the label with its path, then the decoration's tooltip.
         let title = match decoration.as_ref().and_then(|decoration| decoration.tooltip.as_deref()) {
@@ -1670,6 +1694,7 @@ impl Workbench {
         let id = gpui::SharedString::from(format!("scm-resource-{}-{}-{}", provider.handle, group.handle, resource.handle));
         let hovered = self.scm.hovered_row.as_ref() == Some(&id);
         let hover_id = id.clone();
+        let actions = self.scm_inline_actions_row(hovered || (selected && list_focused), || self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx).gap(px(2.)));
         let handles = (provider.handle, group.handle, resource.handle);
         let editor_command = resource.command.clone().filter(|command| matches!(command["id"].as_str(), Some("_workbench.open" | "_workbench.diff")));
         let label = div()
@@ -1727,7 +1752,7 @@ impl Workbench {
                 }
                 (None, true) => unreachable!("align_icons requires icon.is_some()"),
             })
-            .children(self.scm_inline_actions_row(hovered || (selected && list_focused), actions))
+            .children(actions)
             .children(self.scm_decoration_badge(decoration.as_ref(), foreground, Some(format!("scm-resource-badge-{}-{}-{}", handles.0, handles.1, handles.2))))
     }
 

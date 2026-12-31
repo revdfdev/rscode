@@ -83,13 +83,13 @@ fn indent_levels_and_keybindings_of_kinds() {
 }
 
 /// The test's own folder: tests run in parallel threads named after them, and share no files.
-fn test_dir() -> PathBuf {
+pub(in crate::workbench) fn test_dir() -> PathBuf {
     let test = std::thread::current().name().unwrap_or("main").replace("::", "-");
     std::env::temp_dir().join(format!("code-gpui-code-actions-{}-{test}", std::process::id()))
 }
 
 /// A folder with `a.ts` holding `text`, open with the cursor at its start, with one code action provider.
-fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+pub(in crate::workbench) fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -112,7 +112,7 @@ fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>,
 }
 
 /// Answers the code action requests sent since the last answer; returns their contexts.
-fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestContext) -> Vec<Value> {
+pub(in crate::workbench) fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestContext) -> Vec<Value> {
     let mut contexts = Vec::new();
     for message in receiver.try_iter().filter(|message| message.method == "$provideCodeActions") {
         contexts.push(message.args[3].clone());
@@ -122,7 +122,7 @@ fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestC
     contexts
 }
 
-fn edit_action(title: &str, text: &str) -> Value {
+pub(in crate::workbench) fn edit_action(title: &str, text: &str) -> Value {
     let path = test_dir().join("a.ts");
     let resource = json!({ "scheme": "file", "path": path.to_string_lossy() });
     json!({ "title": title, "kind": "quickfix", "edit": { "edits": [{ "resource": resource, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } }] } })

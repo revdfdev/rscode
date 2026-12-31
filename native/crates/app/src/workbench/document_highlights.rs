@@ -44,7 +44,7 @@ impl Workbench {
             });
         }
         // `_executeDocumentHighlights` (registerModelAndPositionCommand): the occurrences at a position of a model.
-        self.commands.register("_executeDocumentHighlights", |workbench, args, _, cx| {
+        self.register_model_command("_executeDocumentHighlights", |workbench, args, cx| {
             let (Some(uri), Some(position)) = (args.first(), args.get(1)) else { return Outcome::error("Illegal argument") };
             let Ok((scheme, path)) = super::host_requests::uri_parts(uri) else { return Outcome::error("Illegal argument") };
             let Some(editor) = workbench.editors.model(scheme, &path) else {

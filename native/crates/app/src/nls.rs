@@ -40,10 +40,12 @@ fn pack_contents(text: &str, language: &str) -> Option<Value> {
     Some(contents)
 }
 
-/// Adds the texts of `PACK_GAPS` for `language`; a text the pack has stays.
+/// Adds the texts of `PACK_GAPS` for `language`, RSCode's own messages among them; a text the pack has stays.
 fn fill_gaps(contents: &mut Value, language: &str) {
-    let mut gaps: HashMap<String, HashMap<String, serde_json::Map<String, Value>>> = serde_json::from_str(PACK_GAPS).expect("pack-gaps.json is valid");
-    let (Some(gaps), Some(contents)) = (gaps.remove(language), contents.as_object_mut()) else { return };
+    // Raw: the file has 13 languages and the window shows one.
+    let gaps: HashMap<&str, &serde_json::value::RawValue> = serde_json::from_str(PACK_GAPS).expect("pack-gaps.json is valid");
+    let (Some(gaps), Some(contents)) = (gaps.get(language), contents.as_object_mut()) else { return };
+    let gaps: HashMap<String, serde_json::Map<String, Value>> = serde_json::from_str(gaps.get()).expect("pack-gaps.json is valid");
     for (module, texts) in gaps {
         let Some(translated) = contents.entry(module).or_insert_with(|| serde_json::json!({})).as_object_mut() else { continue };
         for (key, text) in texts {
@@ -338,6 +340,13 @@ pub mod test_pack {
     pub fn set(contents: Value) -> impl Drop {
         CONTENTS.set(Some(Rc::new(contents)));
         Reset
+    }
+
+    /// The texts of `PACK_GAPS` for `language`, as the `contents` of a pack.
+    pub fn gaps(language: &str) -> Value {
+        let mut contents = serde_json::json!({});
+        super::fill_gaps(&mut contents, language);
+        contents
     }
 
     struct Reset;

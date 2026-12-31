@@ -120,7 +120,7 @@ impl Workbench {
             let change = if in_active_editor && replaces.iter().any(|replace| replace.3) {
                 let templates: Vec<String> = replaces.iter().map(|&(_, _, text, is_snippet, _, _)| if is_snippet { text.to_string() } else { escape_snippet(text) }).collect();
                 let snippets: Vec<_> = replaces.iter().zip(&templates).map(|(&(start, end, _, _, keep_whitespace, _), template)| (start, end, template.as_str(), keep_whitespace)).collect();
-                let (edits, selections, _) = snippet_edits(model, &self.languages, &snippets, clipboard.as_deref());
+                let (edits, selections, _) = snippet_edits(model, &self.languages, self.folder.as_ref().map(|tree| &tree.workspace), &snippets, clipboard.as_deref());
                 let pairs = self.languages.rules(&model.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();
                 model.execute_edits_tracking_pairs(edits, Some(selections), EditReason::Unknown("snippet"), pairs)
             } else if in_active_editor {

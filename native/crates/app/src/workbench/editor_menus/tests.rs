@@ -179,7 +179,7 @@ fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext)
 }
 
 /// multiEditorTabsControl.ts: a double click on the tabs container itself opens a pinned untitled editor after the last
-/// tab (rscode#908); one on a tab only pins it.
+/// tab (rscode#908); one on a tab opens nothing (it pins a preview, or toggles the group sizes, rscode#2027).
 #[gpui::test]
 fn a_double_click_on_the_tab_bar_opens_an_untitled_editor_at_its_end(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-bar-double-click", &["a.txt", "b.txt"], cx);
@@ -395,7 +395,7 @@ fn the_floating_menu_shows_contributed_editor_content_items(cx: &mut TestAppCont
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let commands = workbench.update_in(cx, |workbench, window, _| {
-        workbench.floating_menu_actions(workbench.editors.active().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>()
+        workbench.floating_menu_actions(workbench.editors.active().unwrap(), &workbench.key_context(window)).into_iter().map(|action| action.command).collect::<Vec<_>>()
     });
     assert_eq!(commands, ["content.txt"]);
     std::fs::remove_dir_all(dir).unwrap();

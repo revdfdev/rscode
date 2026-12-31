@@ -281,6 +281,9 @@ fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_ke
     request("$trySetDecorationsFast", vec![json!(id), json!("A"), json!([1, 1, 1, 4])], cx).unwrap();
     workbench.update(cx, |workbench, _| {
         let editor = workbench.editors.active_mut().unwrap();
+        editor.replace_decorations_from("built-in", 3, vec![crate::editor::decoration_types::TextDecoration::new("built-in", Position::new(3, 0), Position::new(3, 1))]);
+        assert_eq!(editor.text_decorations.iter().map(|decoration| (decoration.key.as_str(), decoration.start.line)).collect::<Vec<_>>(), [("B", 1), ("A", 0), ("built-in", 2), ("built-in", 3)]);
+        assert_eq!(editor.injected_text.iter().map(|injection| (injection.id, injection.position)).collect::<Vec<_>>(), [(3, Position::new(0, 3))]);
         editor.replace_decorations("built-in", Vec::new());
         editor.move_to(Position::new(0, 0), false);
         editor.type_text("x");
@@ -855,6 +858,44 @@ fn open_document_rejects_an_existing_model_over_the_sync_limit(cx: &mut TestAppC
         workbench.editors.active_mut().unwrap().document_mut().too_large_for_syncing = true;
         let error = workbench.try_open_document(&uri, &json!({}), &Value::Null, false, cx).unwrap_err();
         assert!(error.to_string().contains("Files above 50MB"));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file changed between the read for a provider command and the model it opens.
+#[gpui::test]
+fn a_model_opened_from_an_outdated_read_takes_the_file_s_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("outdated-read", cx);
+    let path = dir.join("far.js");
+    let read = || crate::workbench::text_files::read_with_stat(&path).unwrap();
+    let first = read();
+    let seen = first.0;
+    std::fs::write(&path, "changed text").unwrap();
+    let changed = read();
+    workbench.update(cx, |workbench, cx| {
+        workbench.open_read_model("file", &path, Ok(first), cx).unwrap();
+        workbench.update_read_model("file", &path, seen, changed, cx).unwrap();
+        let text = |workbench: &Workbench| workbench.editors.model("file", &path).unwrap().document().lines.clone();
+        assert_eq!(text(workbench), ["changed text"]);
+        workbench.update_read_model("file", &path, seen, (seen, b"older".to_vec()), cx).unwrap();
+        assert_eq!(text(workbench), ["changed text"], "reloaded meanwhile");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadDocuments.ts: neither read of a file for a provider command syncs one over 50 MB.
+#[gpui::test]
+fn a_file_over_the_sync_limit_is_not_read_for_a_command(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("large-read", cx);
+    let path = dir.join("far.js");
+    let large = || (None, vec![b'a'; 50 * 1024 * 1024 + 1]);
+    workbench.update(cx, |workbench, cx| {
+        let error = workbench.open_read_model("file", &path, Ok(large()), cx).unwrap_err();
+        assert!(error["message"].as_str().unwrap().contains("Files above 50MB"), "{error}");
+        assert!(workbench.editors.model("file", &path).is_none());
+        workbench.open_read_model("file", &path, Ok((None, b"small".to_vec())), cx).unwrap();
+        workbench.update_read_model("file", &path, None, large(), cx).unwrap_err();
+        assert_eq!(workbench.editors.model("file", &path).unwrap().document().lines, ["small"]);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

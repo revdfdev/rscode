@@ -393,7 +393,7 @@ impl Workbench {
         let launch = self.launch_external_terminal(Some(root.clone()), cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {
-            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&format!("Opening {} in an external terminal: {error}", root.display())));
+            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&crate::nls::localize_args("rscode/workbench/errors#externalTerminal", "Unable to open '{0}' in an external terminal: {1}", &[&root.to_string_lossy(), &error.to_string()])));
             let _ = sender.send(result);
         })
         .detach();

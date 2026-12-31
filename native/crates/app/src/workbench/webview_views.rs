@@ -98,9 +98,10 @@ impl Workbench {
 
     /// Runs before the webview panels update each render (webviewViewPane.ts `updateTreeVisibility`): a pane whose body
     /// shows activates `onView:<id>` and is resolved once its provider is there; the host hears visibility changes.
+    /// A view that left its container's shown views lost its pane, which disposes the webview.
     pub(super) fn update_webview_views(&mut self, cx: &mut Context<Self>) {
-        let views: Vec<_> = self.tree_views.views.iter().filter(|view| view.webview).map(|view| (view.id, view.name.clone(), self.tree_view_body_visible(view.id))).collect();
-        for (id, name, visible) in views {
+        let views: Vec<_> = self.tree_views.views.iter().filter(|view| view.webview).map(|view| (view.id, view.name.clone(), view.container.clone(), self.tree_view_body_visible(view.id))).collect();
+        for (id, name, container, visible) in views {
             let pane = self.webview_views.panes.entry(id.to_owned()).or_default();
             if let Some(handle) = &pane.handle
                 && pane.visible != visible
@@ -108,10 +109,22 @@ impl Workbench {
                 self.host.send("ExtHostWebviewViews", "$onDidChangeWebviewViewVisibility", vec![json!(handle), json!(visible)]);
             }
             pane.visible = visible;
-            if visible && pane.handle.is_none() {
+            let resolved = pane.handle.is_some();
+            if visible && !resolved {
                 self.resolve_webview_view(id, name, cx);
+            } else if !visible && resolved && !self.shown_views_of(&container).contains(&id) {
+                self.dispose_webview_view(id);
             }
         }
+    }
+
+    /// mainThreadWebviewViews.ts `webviewView.onDispose`, as viewPaneContainer.ts removes the pane of a view whose
+    /// `when` turned false or that was hidden: the extension hears `$disposeWebviewView`, the webview goes, and the
+    /// next show resolves a new one.
+    fn dispose_webview_view(&mut self, id: &str) {
+        let Some(handle) = self.webview_views.panes.get_mut(id).and_then(|pane| pane.handle.take()) else { return };
+        self.host.send("ExtHostWebviewViews", "$disposeWebviewView", vec![json!(handle)]);
+        self.webview_panels.panels.retain(|panel| panel.handle != handle);
     }
 
     /// webviewViewPane.ts `activate`, then mainThreadWebviewViews.ts `resolve`.

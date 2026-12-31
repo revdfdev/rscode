@@ -1171,6 +1171,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_from_primary()
     }
 
+    fn mirror_clipboard(&self, item: ClipboardItem) -> Option<String> {
+        self.connection.borrow().mirror_clipboard(item)
+    }
+
     fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         self.connection.borrow().write_clipboard_format(format, data, beside_text)
     }
@@ -1564,7 +1568,9 @@ pub(super) fn keystroke_from_xkb(
                 } else {
                     name
                 }
-            } else if let Some(key_en) = guess_ascii(keycode, modifiers.shift) {
+            } else if !name.starts_with("dead_")
+                && let Some(key_en) = guess_ascii(keycode, modifiers.shift)
+            {
                 String::from(key_en)
             } else {
                 name

@@ -50,11 +50,11 @@ GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://git
 ## Coverage
 
 <!-- coverage:start -->
-![661 of 685 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![662 of 685 items done. 420 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
 The [ledger](port/ledger.md) tracks 442 parts and 243 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
-<details><summary>23 parts with open gaps · Area and milestone details</summary>
+<details><summary>22 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
@@ -73,7 +73,6 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
-- `workbench/contrib/markers` · 1 gap
 - `workbench/contrib/scm` · 1 gap
 - `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
 - `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)
@@ -85,7 +84,7 @@ Each part counts once, even when several issues describe its gaps.
 **Parts by area**
 
 - Built-in extensions: languages, themes, Git, Markdown, npm · 89 verified, 1 with gaps, 6 left out
-- Workbench features: debug, Git, terminal, search, settings, extensions view · 67 verified, 6 with gaps, 34 left out
+- Workbench features: debug, Git, terminal, search, settings, extensions view · 68 verified, 5 with gaps, 34 left out
 - Platform services: files, configuration, keybindings, windows, updates · 65 verified, 4 with gaps, 43 left out
 - Workbench services: editors, views, layout, themes, storage · 62 verified, 5 with gaps, 30 left out
 - Extension API: the calls extensions make into the editor · 57 verified, 2 with gaps, 31 left out
@@ -113,30 +112,30 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-![RSCode checks the language pack at 7647 of 7647 detected UI sites.](port/assets/translation.svg)
+![RSCode checks the language pack at 7806 of 7806 detected UI sites.](port/assets/translation.svg)
 
-A command in the palette and the same command in a menu count separately. Of 5655 distinct English messages, 5655 have at least one lookup. A pack entry can keep the English wording.
+A command in the palette and the same command in a menu count separately. Of 5787 distinct English messages, 5787 have at least one lookup. A pack entry can keep the English wording.
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 0 possible missing lookups and excludes 2635 strings that match no upstream message. Microsoft's packs are older than VS Code 1.151.0: RSCode ships the texts they lack in [pack-gaps.json](native/crates/app/src/nls/pack-gaps.json), and the bars count them. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 0 possible missing lookups and excludes 2493 strings that match no upstream message. Microsoft's packs are older than VS Code 1.151.0: RSCode ships the texts they lack, and those of its own messages, in [pack-gaps.json](native/crates/app/src/nls/pack-gaps.json), and the bars count them. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
 
-- 中文(繁體) (`zh-tw`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- 中文(简体) (`zh-cn`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- 日本語 (`ja`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- 한국어 (`ko`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- Deutsch (`de`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- français (`fr`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- español (`es`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- русский (`ru`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- italiano (`it`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- português (Brasil) (`pt-br`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- Türkçe (`tr`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- čeština (`cs`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- polski (`pl`, v1.148.0) · 7647 of 7647 sites, 97 of them from RSCode
-- Bahasa Indonesia (`id`, v1.0.0) · 7647 of 7647 sites
-- norsk bokmål (`nb`, v1.0.0) · 7647 of 7647 sites
-- Tiếng Việt (`vi`, v1.0.0) · 7647 of 7647 sites
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- 中文(简体) (`zh-cn`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- 日本語 (`ja`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- 한국어 (`ko`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- Deutsch (`de`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- français (`fr`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- español (`es`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- русский (`ru`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- italiano (`it`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- português (Brasil) (`pt-br`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- Türkçe (`tr`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- čeština (`cs`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- polski (`pl`, v1.148.0) · 7806 of 7806 sites, 249 of them from RSCode
+- Bahasa Indonesia (`id`, v1.0.0) · 7806 of 7806 sites
+- norsk bokmål (`nb`, v1.0.0) · 7806 of 7806 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7806 of 7806 sites
 
 </details>
 <!-- translation:end -->
@@ -250,18 +249,15 @@ The Windows release workflow signs the installer and `rscode.exe` in both packag
 
 RSCode implements the VS Code 1.151.0 workbench, editor and services in Rust with [GPUI](https://www.gpui.rs). Extensions run unchanged in VS Code’s extension host on Bun. The default gallery is Open VSX, and you can add other galleries as stores.
 
-This repository contains the port. The build reads the original VS Code source from a separate checkout.
-
-Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
+This repository contains the port. The build reads the original VS Code source from a separate checkout, which `port/tools/setup` fetches and compiles. It first names the tools you miss (Rust, [Bun](https://bun.sh), Node.js, [Zig](https://ziglang.org), CMake, and Xcode on macOS) with their install commands:
 
 ```sh
-git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
-cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build/build-exthost
-(cd native && cargo gc build --release -p app)
-native/target/release/rscode
+port/tools/setup
+(cd native && cargo gc build -p app)
+native/target/debug/rscode
 ```
+
+This development build is slower than a release; [CONTRIBUTING.md](CONTRIBUTING.md#setup) has the release build. To work on it with Claude Code, Codex or another coding agent, open the checkout and write the task: the rules and skills load on their own ([CONTRIBUTING.md](CONTRIBUTING.md#work-with-a-coding-agent)).
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.
 

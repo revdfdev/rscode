@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
-import { inventory } from './translation-inventory.ts';
-import { coverage, indexMessages, packGaps, portStrings, validTranslation, withGaps } from './readme-translation.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inventory, unescape } from './translation-inventory.ts';
+import { coverage, indexMessages, missingTexts, ownLanguagePacks, packGaps, portStrings, validTranslation, withGaps } from './readme-translation.ts';
 
 const chat = 'vs/workbench/contrib/chat/browser/actions';
 const files = 'vs/workbench/contrib/files/browser/actions';
@@ -79,6 +81,38 @@ test('pack gaps cover the same keys in all 13 languages and never replace a text
 		expect(Object.entries(modules).flatMap(([module, texts]) => Object.entries(texts).filter(([key, text]) => !validTranslation(module + '#' + key, text)))).toEqual([]);
 	}
 	expect(withGaps({ a: { x: 'pack' } }, { a: { x: 'gap', y: 'gap' }, b: { z: 'gap' } })).toEqual({ a: { x: 'pack', y: 'gap' }, b: { z: 'gap' } });
+});
+
+test("the port's own messages have one English text each and a translation with its arguments in every language", () => {
+	const native = join(import.meta.dir, '../../../native/crates');
+	const english = new Map<string, string | undefined>();
+	for (const file of new Bun.Glob('app/src/**/*.rs').scanSync(native)) {
+		if (/(^|\/)tests?(\.rs|\/)|_tests\.rs$/.test(file)) continue;
+		for (const [, id, message] of readFileSync(join(native, file), 'utf8').matchAll(/"(rscode\/[^"#\s]+#[^"\s]+)"\)?(?:,\s*"((?:[^"\\]|\\[^])*)")?/g)) {
+			// The rows of a settings table have the key alone: port-settings.json holds their text.
+			const text = message && !id.startsWith('rscode/configuration#') ? unescape(message) : undefined;
+			if (text !== undefined && english.get(id) !== undefined) expect([id, text]).toEqual([id, english.get(id)!]);
+			english.set(id, text ?? english.get(id));
+		}
+		for (const [id] of readFileSync(join(native, file), 'utf8').matchAll(/rscode\/configuration#[\w.]+/g)) english.set(id, undefined);
+	}
+	expect(english.size).toBeGreaterThan(100);
+	const packs = { ...packGaps, ...Object.fromEntries(ownLanguagePacks().map(pack => [pack.locale, pack.contents])) };
+	expect(Object.keys(packs)).toHaveLength(16);
+	const args = (text: string) => (text.match(/\{\d+\}/g) ?? []).sort();
+	for (const [locale, contents] of Object.entries(packs)) {
+		const own = new Map(Object.entries(contents).filter(([module]) => module.startsWith('rscode/')).flatMap(([module, texts]) => Object.entries(texts).map(([key, text]) => [module + '#' + key, text] as const)));
+		expect([locale, ...own.keys()].sort()).toEqual([locale, ...english.keys()].sort());
+		for (const [id, text] of own) {
+			expect([locale, id, validTranslation(id, text)]).toEqual([locale, id, true]);
+			expect([locale, id, args(text)]).toEqual([locale, id, args(english.get(id) ?? '')]);
+		}
+	}
+});
+
+test('a key without a text in a language is reported, a key built at run time is not', () => {
+	const source = { text: 'localize_key(Some("vs/a#b.c"), "B"); localize_key(Some("vs/a#d"), "D"); format!("vs/a#{key}")' };
+	expect(missingTexts([source], [{ locale: 'pl', contents: { 'vs/a': { 'b.c': 'B', d: 'D' } } }, { locale: 'nb', contents: { 'vs/a': { d: 'D' } } }])).toEqual(['vs/a#b.c: nb']);
 });
 
 test('a reviewed literal is excluded only in its own declaration', () => {

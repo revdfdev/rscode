@@ -53,7 +53,7 @@ impl Workbench {
     pub(super) fn register_search_actions(&mut self) {
         self.commands.register("workbench.view.search", |workbench, _, window, cx| {
             workbench.open_search_view(cx);
-            workbench.focus_search_input(SearchField::Query, true, window, cx);
+            workbench.focus_search_view(window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.view.explorer", |workbench, _, window, cx| {
@@ -73,7 +73,7 @@ impl Workbench {
         self.commands.register("workbench.action.replaceInFiles", |workbench, _, window, cx| {
             workbench.open_search_view(cx);
             workbench.toggle_replace(Some(true), window, cx);
-            let updated = workbench.update_text_from_selection(false, window, cx);
+            let updated = workbench.update_text_from_selection(false, true, window, cx);
             workbench.focus_search_widget(true, updated, window, cx);
             Outcome::done()
         });
@@ -519,6 +519,14 @@ impl Workbench {
         self.show_view_container(super::view_locations::SEARCH_CONTAINER, cx);
     }
 
+    /// searchView.ts `focus` for the search input: `search.seedOnFocus` seeds it from the editor first, without a search.
+    pub(super) fn focus_search_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting("search.seedOnFocus") == true {
+            self.update_text_from_selection(true, false, window, cx);
+        }
+        self.focus_search_input(SearchField::Query, true, window, cx);
+    }
+
     /// `searchWidget.focus(select, focusReplace)`.
     fn focus_search_widget(&mut self, select: bool, focus_replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let field = if focus_replace && self.search.replace_active { SearchField::Replace } else { SearchField::Query };
@@ -548,7 +556,7 @@ impl Workbench {
         self.toggle_replace(Some(args["replace"].is_string()), window, cx);
         let updated = match args["query"].is_string() {
             true => false,
-            false => self.update_text_from_selection(!args["replace"].is_string(), window, cx),
+            false => self.update_text_from_selection(!args["replace"].is_string(), true, window, cx),
         };
         self.set_search_parameters(args, window, cx);
         if let Some(show) = args["showIncludesExcludes"].as_bool() {
@@ -591,8 +599,8 @@ impl Workbench {
     }
 
     /// `updateTextFromSelection`: the active editor's selection, or the word at the cursor, seeds the search input
-    /// (`getSelectionTextFromEditor`); setting the value searches on type.
-    fn update_text_from_selection(&mut self, allow_unselected_word: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// (`getSelectionTextFromEditor`); setting the value searches on type when `allow_search_on_type`.
+    fn update_text_from_selection(&mut self, allow_unselected_word: bool, allow_search_on_type: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let seed = self.setting(FIND_SEED_SEARCH_STRING_FROM_SELECTION.key);
         if seed == false || seed == "never" {
             return false;
@@ -622,7 +630,7 @@ impl Workbench {
         };
         self.search.input_mut(SearchField::Query).value.set_value(text);
         self.search.validation = Self::validate_search_input(&self.search);
-        if let Some(delay) = self.search_on_type_delay(&self.search) {
+        if let Some(delay) = self.search_on_type_delay(&self.search).filter(|_| allow_search_on_type) {
             drop(document);
             self.trigger_search(true, Some(delay), window, cx);
         }

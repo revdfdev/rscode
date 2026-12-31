@@ -74,7 +74,7 @@ impl Workbench {
             workbench.cycle_parameter_hints(true, cx);
             Outcome::done()
         });
-        self.commands.register("_executeSignatureHelpProvider", |workbench, args, _, cx| workbench.execute_signature_help_provider(&args, cx));
+        self.register_model_command("_executeSignatureHelpProvider", |workbench, args, cx| workbench.execute_signature_help_provider(&args, cx));
     }
 
     /// `parameterHintsVisible`, `parameterHintsMultipleSignatures` and `editorHasSignatureHelpProvider`.

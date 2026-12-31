@@ -273,3 +273,49 @@ fn update_buttons_keep_the_extension_id_and_version(cx: &mut TestAppContext) {
         assert_eq!(buttons[0].label, expected);
     }
 }
+
+/// extensionsWidgets.ts ExtensionIconWidget retries a failed gallery icon at its fallback URL.
+#[gpui::test]
+fn a_row_caches_the_fallback_icon_under_the_primary_url(cx: &mut TestAppContext) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let url = format!("{base}/icon.svg");
+    let server = std::thread::spawn(move || {
+        let mut paths = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            let Some(request) = lines.next() else { break };
+            let path = request.unwrap().split_whitespace().nth(1).unwrap().to_owned();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            let (status, body) = match path.as_str() {
+                "/fallback.svg" => ("200 OK", r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#),
+                _ => ("503 Service Unavailable", ""),
+            };
+            paths.push(path);
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+        paths
+    });
+
+    let icon = exthost::stores::Asset { uri: url.clone(), fallback_uri: format!("{base}/fallback.svg") };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), icon: Some(icon), ..Default::default() };
+    workbench.update(cx, |wb, cx| {
+        wb.extensions_viewlet.search.set_value("@installed".into());
+        wb.show_extensions_views(true, cx);
+        wb.extensions_viewlet.panes[0].extensions = vec![Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false }];
+        drop(wb.extension_row(0, 0, false, workbench.entity_id(), cx));
+    });
+    cx.run_until_parked();
+    drop(TcpStream::connect(addr).unwrap()); // Wake the listener even if the fallback was never requested.
+    assert_eq!(server.join().unwrap(), ["/icon.svg", "/fallback.svg"]);
+    assert!(workbench.read_with(cx, |wb, _| matches!(wb.extensions_viewlet.icons.get(&url), Some(Some(_)))));
+}

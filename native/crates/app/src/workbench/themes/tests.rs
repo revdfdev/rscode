@@ -550,6 +550,7 @@ fn set_running_extensions_reloads_contributed_theme_colors(cx: &mut TestAppConte
         assert!((color.g - (0x99 as f32 / 255.)).abs() < 0.01, "{color:?}");
         assert!((color.b - (0x99 as f32 / 255.)).abs() < 0.01, "{color:?}");
         assert!((color.a - (0x59 as f32 / 255.)).abs() < 0.02, "{color:?}");
+        assert_eq!(workbench.webview_styles()["styles"]["vscode-gitlens-trailingLineForegroundColor"], "rgba(153, 153, 153, 0.35)");
     });
 
     workbench.update(cx, |workbench, cx| {
@@ -559,6 +560,7 @@ fn set_running_extensions_reloads_contributed_theme_colors(cx: &mut TestAppConte
 
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.theme.color("gitlens.trailingLineForegroundColor"), None);
+        assert_eq!(workbench.webview_styles()["styles"].get("vscode-gitlens-trailingLineForegroundColor"), None);
     });
     let _ = std::fs::remove_dir_all(dir);
 }

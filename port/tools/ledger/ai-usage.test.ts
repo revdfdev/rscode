@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { addCalls, chart, readUsage } from './ai-usage.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addCalls, antigravityConversation, chart, readLines, readUsage } from './ai-usage.ts';
 
 const prices = [
 	{ id: 'anthropic/claude-opus-5', name: 'Anthropic: Claude Opus 5', pricing: { prompt: '9', completion: '9' } },
@@ -31,6 +34,34 @@ test('a long prompt takes the higher price, and a model without a price or a cal
 	expect(addCalls(before, [long], prices).models['GPT-6.3 Astra'].cost).toBe(310);
 	expect(() => addCalls(before, [{ ...call, model: 'unknown-1' }], prices)).toThrow('unknown-1');
 	expect(() => addCalls(before, [{ ...call, output: undefined as unknown as number }], prices)).toThrow('cannot price');
+});
+
+test('the rows of one Antigravity call become one call, with its own time and the model any of them names', () => {
+	const strings = ['', 'gemini-4-hydrogen'];
+	const conversation: Parameters<typeof antigravityConversation>[1] = {
+		m: [[1530, null]],
+		c: [
+			[3000, 0, 0, 1, 2, 0, 3, 0, 0, 1530, 0, 2, [7, 'x']],
+			[2000, 1, 0, 1, 2, 0, 3, 0, 0, 1530, 4, 1, [7, 'x']],
+			[4000, 1, 0, 5, 0, 0, 1, 0, 0, 1530, 4, 2, [7, 'y']],
+		],
+	};
+	const calls = antigravityConversation('a', conversation, strings);
+	expect(calls.map(({ time, model, input }) => [time, model, input])).toEqual([[3000, 'gemini-4-hydrogen', 1], [4000, 'gemini-4-hydrogen', 5]]);
+	expect(new Set(calls.map(({ id }) => id)).size).toBe(2);
+});
+
+test('a log read in chunks gives whole lines, without the one still being written', () => {
+	const folder = mkdtempSync(join(tmpdir(), 'ai-usage-'));
+	try {
+		const file = join(folder, 'log.jsonl');
+		writeFileSync(file, 'zażółć\n\na line longer than a chunk\nunfinished');
+		for (const chunkSize of [1, 7, 1024]) {
+			expect([...readLines(file, chunkSize)]).toEqual(['zażółć', '', 'a line longer than a chunk']);
+		}
+	} finally {
+		rmSync(folder, { recursive: true });
+	}
 });
 
 test('the chart carries the totals the next run starts from', () => {

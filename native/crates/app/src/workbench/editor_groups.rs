@@ -805,12 +805,12 @@ impl Workbench {
         self.with_group(source, |workbench| {
             let moved: Vec<_> = (0..workbench.editors.editors.len()).map(|_| workbench.editors.take_editor(0)).collect();
             workbench.with_group(target, |workbench| {
-                let active = workbench.editors.active_index();
+                let active = workbench.editors.active_tab_id();
                 for editor in moved {
                     workbench.insert_moved_editor(editor);
                 }
-                if let Some(active) = active {
-                    workbench.editors.activate(active);
+                if let Some(index) = workbench.editors.editors.iter().position(|editor| Some(editor.model_id) == active) {
+                    workbench.editors.activate(index);
                 }
             });
         });

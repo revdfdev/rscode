@@ -34,6 +34,7 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
+pub(crate) mod edit_batch;
 mod utf16_offsets;
 #[cfg(test)]
 pub(crate) use edit::tests::editor as test_editor;
@@ -815,7 +816,7 @@ pub fn push_drawn_char(out: &mut String, c: char, visible: usize, tab_size: usiz
 /// its indent guides, its marker decorations. Every editor of the resource shares it.
 pub struct TextModel {
     pub document: TextDocument,
-    /// Updated with `document.lines` by `OpenEditor::replace`.
+    /// Updated with `document.lines` by `OpenEditor::replace_batch`.
     utf16_offsets: utf16_offsets::Utf16Offsets,
     /// `getVersionId`: 1 when opened, one more per content change.
     pub version_id: u32,
@@ -1081,6 +1082,16 @@ pub enum PeekOwner {
     CallStackFrame(usize),
 }
 
+/// `workbench.editor.openPositioning` (editor.ts `EditorOpenPositioning`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenPositioning {
+    First,
+    Last,
+    Left,
+    #[default]
+    Right,
+}
+
 /// `IRecentlyClosedEditor`: a closed file editor by its resource, group and tab index, and a side by side editor's
 /// secondary side (sideBySideEditorInput.ts `toUntyped` keeps both sides).
 pub struct ClosedEditor {
@@ -1164,6 +1175,10 @@ pub struct EditorGroup {
     pub opened_first_editor: Option<u32>,
     /// `workbench.editor.enablePreview` is off: editorGroupView.ts `openEditor` pins every editor it opens.
     pub previews_disabled: bool,
+    /// `workbench.editor.openPositioning` (editorGroupModel.ts `editorOpenPositioning`).
+    pub open_positioning: OpenPositioning,
+    /// `workbench.editor.focusRecentEditorAfterClose` is off: closing the active editor shows its neighbor.
+    pub close_shows_neighbor: bool,
 }
 
 impl EditorGroup {
@@ -1943,11 +1958,17 @@ impl EditorGroup {
         }
     }
 
-    /// `openEditor`: a new editor goes right of the active one and after the sticky ones, a sticky one last among them.
+    /// `openEditor`: a new editor goes where `open_positioning` says and after the sticky ones, a sticky one last among
+    /// them.
     fn open_index(&self, sticky: bool) -> usize {
         let sticky_count = self.sticky_count();
-        let after_active = self.active_index().map_or(self.editors.len(), |active| active + 1);
-        if sticky { after_active.min(sticky_count) } else { after_active.max(sticky_count) }
+        let index = match self.open_positioning {
+            OpenPositioning::First => 0,
+            OpenPositioning::Last => self.editors.len(),
+            OpenPositioning::Left => self.active_index().unwrap_or(0),
+            OpenPositioning::Right => self.active_index().map_or(self.editors.len(), |active| active + 1),
+        };
+        if sticky { index.min(sticky_count) } else { index.max(sticky_count) }
     }
 
     /// Opens an editor of the open model `scheme`/`path` pinned with `inactive: true`: right after the most recent
@@ -2127,6 +2148,14 @@ impl EditorGroup {
         self.remove_input(&closed.model_id);
         let shown = self.recent.first().copied();
         self.recent.retain(|id| *id != closed.model_id);
+        // `doCloseEditor`: the next editor, or the previous one when the last was closed.
+        if self.close_shows_neighbor
+            && shown == Some(closed.model_id)
+            && let Some(neighbor) = self.editors.get(index).or(self.editors.last()).map(|editor| editor.model_id)
+        {
+            self.recent.retain(|id| *id != neighbor);
+            self.recent.insert(0, neighbor);
+        }
         self.shown_model_changed(shown);
         self.keep_or_dispose(closed);
         self.closed_last_editor = self.editors.is_empty();
@@ -2438,6 +2467,38 @@ mod tests {
         assert_eq!(names(&group), ["a", "d", "c"]);
         group.close(1);
         assert_eq!(group.active().unwrap().document().name(), "a");
+        // editorGroupModel.test.ts 'Multiple Editors - closing picks next to the right'.
+        group.close_shows_neighbor = true;
+        group.open(document("e"), false);
+        group.open(document("f"), false);
+        assert_eq!(names(&group), ["a", "e", "f", "c"]);
+        group.activate(3);
+        group.activate(1);
+        for shown in ["f", "c", "a"] {
+            group.close(group.active_index().unwrap());
+            assert_eq!(group.active().unwrap().document().name(), shown);
+        }
+        // An editor that is not active leaves the active one.
+        group.open(document("g"), false);
+        group.close(0);
+        assert_eq!(group.active().unwrap().document().name(), "g");
+        // Each `openPositioning`, after the sticky editors.
+        let open = |positioning: OpenPositioning, sticky: bool| {
+            let mut group = EditorGroup { open_positioning: positioning, ..Default::default() };
+            for name in ["1", "2", "3"] {
+                group.open(document(name), false);
+                if sticky && name == "1" {
+                    group.stick(0);
+                }
+            }
+            names(&group)
+        };
+        assert_eq!(open(OpenPositioning::Right, false), ["1", "2", "3"]);
+        assert_eq!(open(OpenPositioning::Last, false), ["1", "2", "3"]);
+        assert_eq!(open(OpenPositioning::Left, false), ["3", "2", "1"]);
+        assert_eq!(open(OpenPositioning::First, false), ["3", "2", "1"]);
+        assert_eq!(open(OpenPositioning::Left, true), ["1", "3", "2"]);
+        assert_eq!(open(OpenPositioning::First, true), ["1", "3", "2"]);
     }
 
     #[test]

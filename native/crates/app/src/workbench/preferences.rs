@@ -175,7 +175,7 @@ impl Workbench {
                     let workspace = workbench.settings.lock().unwrap().workspace.clone();
                     let folder = workspace.and_then(|workspace| workspace.folders.get(index as usize).map(|folder| folder.fs_path().to_path_buf()));
                     let outcome = workbench.open_settings_json(Target::WorkspaceFolder, folder.as_deref(), OpenSettingsOptions::default(), window, cx);
-                    super::quick_access::show_failure("Preferences: Open Folder Settings (JSON)".into(), outcome, window, cx);
+                    super::quick_access::show_failure(crate::nls::localize_args("vs/workbench/contrib/quickaccess/browser/commandsQuickAccess#commandWithCategory", "{0}: {1}", &[&crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences"), &crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openFolderSettingsFile"), "Open Folder Settings (JSON)")]), outcome, window, cx);
                 });
             })
             .detach();

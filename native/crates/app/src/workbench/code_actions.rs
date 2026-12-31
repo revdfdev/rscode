@@ -496,7 +496,7 @@ impl Workbench {
                         true
                     } else {
                         guard.rejected.set(true);
-                        w.notify_error("Save As stopped because a source action could not be applied to this draft safely.");
+                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied to this draft safely.", &[]));
                         false
                     }
                 }).unwrap_or(false)
@@ -1409,4 +1409,4 @@ fn keybinding_for_action(bindings: &[(String, bool, String)], action: &Value) ->
 
 mod on_save;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -150,10 +150,13 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// The encoding guess worker (encoding_guess/worker.mjs, embedded in the binary) loads these from the app's
 	// node_modules; upstream's notices come from its build, so their licenses are appended to the shipped copy.
 	const guessPackages = ['jschardet', '@vscode/iconv-lite-umd'];
+	// Extensions such as anthropic.claude-code color code with the tokenizer VS Code ships in <appRoot>/node_modules. The
+	// app has its own (the textmate crate), and upstream's notices leave these two out.
+	const tokenizerPackages = ['vscode-oniguruma', 'vscode-textmate'];
 	let notices = readFileSync(join(vscodeSrc, 'ThirdPartyNotices.txt'), 'utf8');
 	notices += packageNotice('tsrs', tsrs);
 	notices += notice('TypeScript VS Code client', 'https://github.com/microsoft/TypeScript', typescriptLicense);
-	for (const [name, path] of install(vscodeSrc, guessPackages, app)) {
+	for (const [name, path] of install(vscodeSrc, [...guessPackages, ...tokenizerPackages], app)) {
 		notices += packageNotice(name, path);
 	}
 	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
@@ -195,10 +198,14 @@ function notice(title: string, url: string, license: string) {
 	return `\n\n---------------------------------------------------------\n\n${title}\n${url}\n\n${license.trim()}\n\n---------------------------------------------------------\n`;
 }
 
-// An npm package's notice from its package.json and LICENSE.
+// An npm package's notice from its package.json and its license, a LICENSE of any extension.
 function packageNotice(name: string, path: string) {
 	const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
-	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, 'LICENSE'), 'utf8'));
+	const license = readdirSync(path).find(file => /^LICENSE(\.|$)/.test(file));
+	if (!license) {
+		throw new Error(`no license in ${path}`);
+	}
+	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, license), 'utf8'));
 }
 
 // The license files at the root of each registry crate `crate` links (its normal dependencies, transitively).

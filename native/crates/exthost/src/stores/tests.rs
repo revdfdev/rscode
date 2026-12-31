@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::test_support::{closed_url, gallery_entry, serve_gallery, serve_logged_gallery, serve_zed, vscode_store, zed_package, zed_row};
+use super::test_support::{Answer, closed_url, gallery_entry, serve_answers, serve_gallery, serve_logged_gallery, serve_zed, vscode_store, zed_package, zed_row};
 use super::*;
 use crate::extension_management::UserExtensions;
 
@@ -311,6 +313,21 @@ fn updates_ask_only_the_store_an_extension_came_from() {
     assert!(!second_requests.lock().unwrap().iter().any(|body| body.contains("a.toml") || body.contains("a.css")));
 }
 
+/// An extension without a recorded store that its first store did not answer for is that store's error: the next store
+/// must not take it over.
+#[test]
+fn a_dropped_answer_does_not_move_an_extension_to_the_next_store() {
+    let first = serve_answers(|path, _| match path {
+        "/vscode/a/html/latest" => Answer::Body(gallery_entry("a.html", &[], &[]).to_string().into_bytes()),
+        _ => Answer::Cut,
+    });
+    let second = serve_gallery(entries(&["a.toml"]));
+    let stores = Stores::new(vec![vscode_store("first", &first), vscode_store("second", &second)], VERSION);
+    let updates = stores.updates(&[update_query(&installed("a.html", None)), update_query(&installed("a.toml", None))]);
+    let error = updates.map(|found| found.iter().map(|extension| format!("{} from {}", extension.id, extension.store)).collect::<Vec<_>>()).unwrap_err();
+    assert!(error.to_string().starts_with("first: "), "{error}");
+}
+
 /// A store answers only for the ids it was asked: its row for another store's extension is no update.
 #[test]
 fn a_store_cannot_update_an_extension_of_another_store() {
@@ -541,4 +558,125 @@ fn static_store_requires_a_pin_and_cannot_disable_verification() {
     assert_eq!(stores.all()[0].to_value()["publicKey"], entry["publicKey"]);
     entry["verify"] = json!("none");
     assert_eq!(merged(&json!([]), &json!([entry])).1.len(), 1);
+}
+
+#[test]
+fn requests_overlap_six_at_a_time_and_answer_in_order() {
+    let items: Vec<usize> = (0..3 * OVERLAP).collect();
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // Too few threads fail the test at the deadline: a barrier would hang it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let answers = overlapping(&items, |item| {
+        most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        loop {
+            std::thread::sleep(Duration::from_millis(5));
+            if most.load(Ordering::SeqCst) >= OVERLAP || Instant::now() > deadline {
+                break;
+            }
+        }
+        running.fetch_sub(1, Ordering::SeqCst);
+        Ok(*item)
+    });
+    assert_eq!(answers.into_iter().map(Result::unwrap).collect::<Vec<_>>(), items);
+    assert_eq!(most.into_inner(), OVERLAP);
+
+    let one_dropped = overlapping(&items, |item| if *item == 1 { bail!("dropped") } else { Ok(()) });
+    assert_eq!(one_dropped.iter().filter(|answer| answer.is_err()).count(), 1);
+
+    let asked = AtomicUsize::new(0);
+    let dead = overlapping(&items, |_| -> anyhow::Result<()> {
+        asked.fetch_add(1, Ordering::SeqCst);
+        bail!("timed out")
+    });
+    assert!(dead.iter().all(Result::is_err));
+    assert_eq!(asked.into_inner(), OVERLAP, "a store that never answers costs one round of timeouts");
+}
+
+/// The packages of a pack on a bad network: one connection drops, and the next try downloads that package alone. Each
+/// package still passes its own signature check, and one that fails is deleted.
+#[test]
+fn a_dropped_download_keeps_the_other_packages() {
+    let root = temp("dropped-download");
+    let vsix = crate::zip::write_stored(&[("extension/package.json", b"{}")]);
+    let (drops, requests) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
+    let (dropping, log) = (drops.clone(), requests.clone());
+    let url = serve_answers(move |path, _| {
+        log.lock().unwrap().push(path.to_owned());
+        if path.starts_with("/e3?") && dropping.load(Ordering::SeqCst) { Answer::Cut } else { Answer::Body(vsix.clone()) }
+    });
+    let stores = Stores::new(vec![vscode_store("local", &url)], VERSION);
+    let member = |index| {
+        let uri = format!("{url}/e{index}");
+        GalleryExtension { id: format!("a.e{index}"), version: "1.0.0".into(), target_platform: UNDEFINED, store: "local".into(), download: Asset { uri: uri.clone(), fallback_uri: uri }, ..GalleryExtension::default() }
+    };
+    let members: Vec<GalleryExtension> = (0..20).map(member).collect();
+    let downloaded = || std::fs::read_dir(root.join("local")).unwrap().count();
+
+    assert_eq!(stores.download_all(&members, Operation::Install, &root, false).unwrap_err().to_string(), "Download");
+    assert_eq!(downloaded(), 19);
+
+    drops.store(false, Ordering::SeqCst);
+    requests.lock().unwrap().clear();
+    let files = stores.download_all(&members, Operation::Install, &root, false).unwrap();
+    assert_eq!(files, members.iter().map(|member| download_location(member, &root).unwrap()).collect::<Vec<_>>());
+    assert_eq!(*requests.lock().unwrap(), ["/e3?install=true"]);
+
+    let error = stores.download_all(&members, Operation::Install, &root, true).unwrap_err();
+    assert_eq!(error.to_string(), "Signature verification failed with 'NotSigned' error.");
+    assert_eq!(downloaded(), 20 - OVERLAP);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_cached_download_that_is_not_a_package_is_downloaded_again() {
+    let root = temp("download-truncated");
+    let stores = Stores::new(vec![vscode_store("gallery", &closed_url())], VERSION);
+    let extension = GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNDEFINED, store: "gallery".into(), ..GalleryExtension::default() };
+    std::fs::write(download_location(&extension, &root).unwrap(), b"PK\x03\x04 cut short").unwrap();
+    assert!(stores.download(&extension, Operation::Install, &root, false).is_err(), "the broken file was installed");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// extensionDownloader.ts `cleanUp`.
+#[test]
+fn the_download_cache_keeps_the_newest_version_of_the_last_twenty_packages() {
+    let root = temp("download-clean-up");
+    let write = |path: &str, modified: std::time::SystemTime| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_modified(modified).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    for path in ["gallery/a.b-1.0.0", "gallery/a.b-1.10.0", "gallery/a.b-1.2.0", "gallery/a.b-1.10.0.1234.tmp", "gallery/c.d-2.0.0-linux-x64", "mirror/a.b-1.0.0"] {
+        write(path, now);
+    }
+    for index in 0..19 {
+        write(&format!("gallery/old.e{index}-1.0.0"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600 * (index + 1)));
+    }
+    // A download of a newer version still in progress neither replaces c.d 2.0.0 nor takes a place of the twenty.
+    let in_progress = temporary_location(&root.join("gallery/c.d-3.0.0-linux-x64")).unwrap();
+    std::fs::File::create(&in_progress).unwrap();
+    clean_up_downloads(&root);
+    let left = |store: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(store)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    let in_progress = in_progress.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut gallery = vec!["a.b-1.10.0".to_owned(), "a.b-1.10.0.1234.tmp".to_owned(), "c.d-2.0.0-linux-x64".to_owned(), in_progress];
+    gallery.extend((2..19).map(|index| format!("old.e{index}-1.0.0")));
+    gallery.sort();
+    assert_eq!(left("gallery"), gallery);
+    assert_eq!(left("mirror"), ["a.b-1.0.0"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// extensionManagementUtil.ts `ExtensionKey.parse`.
+#[test]
+fn an_extension_key_parses_as_upstream_s() {
+    assert_eq!(parse_extension_key("ms-python.python-2024.1.0-linux-x64"), Some(("ms-python.python", (2024, 1, 0))));
+    assert_eq!(parse_extension_key("pub.name-1.2.3-beta-2.0.0"), Some(("pub.name-1.2.3-beta", (2, 0, 0))));
+    for key in ["pub.a-1.0", "nodot-1.0.0", "pub.a-1.0.0-", ".a-1.0.0", "pub.a-1.0.0.99.tmp", "pub.a-x.0.0"] {
+        assert_eq!(parse_extension_key(key), None, "{key}");
+    }
 }

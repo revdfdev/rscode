@@ -206,7 +206,6 @@ impl Workbench {
     /// KWin confirmed (`KwinDesktop::strength`), never a request still on its way.
     pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
-        let label = |english: &str| localize_key(None, english).into_owned();
         let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
         let controls_blur = self.controls_kwin_blur();
         let (adjustable, strength) = {
@@ -214,18 +213,18 @@ impl Workbench {
             (controls_blur && desktop.adjustable(), desktop.strength())
         };
         let mut actions = vec![
-            row("glass.opacity", format!("{}: {opacity}%", label("Opacity")), false),
-            row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", label("Less Transparent")), opacity < 100),
-            row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", label("More Transparent")), opacity > 5),
+            row("glass.opacity", format!("{}: {opacity}%", crate::nls::localize_args("rscode/workbench/glass#opacity", "Opacity", &[])), false),
+            row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", crate::nls::localize_args("rscode/workbench/glass#lessTransparent", "Less Transparent", &[])), opacity < 100),
+            row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", crate::nls::localize_args("rscode/workbench/glass#moreTransparent", "More Transparent", &[])), opacity > 5),
         ];
         if adjustable {
             actions.push(MenuAction::Separator);
-            actions.push(row("glass.blur", format!("{}: {strength}", label("Blur")), false));
-            actions.push(row(GLASS_LESS_BLUR, label("Less Blur"), strength > KWIN_BLUR_MIN));
-            actions.push(row(GLASS_MORE_BLUR, label("More Blur"), strength < KWIN_BLUR_MAX));
+            actions.push(row("glass.blur", format!("{}: {strength}", crate::nls::localize_args("rscode/workbench/glass#blur", "Blur", &[])), false));
+            actions.push(row(GLASS_LESS_BLUR, crate::nls::localize_args("rscode/workbench/glass#lessBlur", "Less Blur", &[]), strength > KWIN_BLUR_MIN));
+            actions.push(row(GLASS_MORE_BLUR, crate::nls::localize_args("rscode/workbench/glass#moreBlur", "More Blur", &[]), strength < KWIN_BLUR_MAX));
         }
         actions.push(MenuAction::Separator);
-        actions.push(row("workbench.action.openSettings", label("Glass Settings..."), true));
+        actions.push(row("workbench.action.openSettings", crate::nls::localize_args("rscode/workbench/glass#settings", "Glass Settings...", &[]), true));
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
     }
@@ -573,6 +572,7 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
+        self.refresh_extension_markdown();
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.

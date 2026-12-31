@@ -175,10 +175,12 @@ impl Workbench {
                 true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
                 false => Default::default(),
             };
+            // The session can disappear while the old host shuts down.
+            let root = host_debug.debug_id.as_deref().and_then(|id| extension_host_debugger(id, cx)?.1);
             // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
             let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
             // The window keeps its size, place and frame: the new workbench takes this one's title bar style.
-            let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
+            let mut request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
             let activate = reason == ShutdownReason::Load;
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
@@ -202,6 +204,10 @@ impl Workbench {
                     // Closed meanwhile: nothing loads.
                     if !cx.windows().contains(&handle) {
                         return;
+                    }
+                    // A stopped compound cannot attach to release --inspect-brk. Keep the extension environment.
+                    if request.host_debug.break_on_start && root.is_some_and(|root| root.get()) {
+                        request.host_debug = ExtensionHostDebug { env: request.host_debug.env, ..Default::default() };
                     }
                     #[cfg(not(test))]
                     let loaded = crate::load_in_window(handle, request, activate, cx);
@@ -540,26 +546,51 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
     Ok(())
 }
 
+fn development_host(debug_id: &str, cx: &App) -> Option<WindowHandle<Workbench>> {
+    cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).find(|handle| {
+        handle.read(cx).is_ok_and(|host| host.extension_development && host.extension_host_debug.debug_id.as_deref() == Some(debug_id))
+    })
+}
+
 /// extensionHostDebugService.ts `close` and `reload` as localProcessExtensionHost.ts hears them: the extension
 /// development window whose `--debugId` is the session's runs `command`.
 pub(super) fn run_in_extension_development_host(debug_id: &str, command: &'static str, cx: &mut App) {
     let debug_id = debug_id.to_owned();
     cx.defer(move |cx| {
-        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.extension_development && workbench.extension_host_debug.debug_id.as_deref() == Some(debug_id.as_str())));
-        let Some(handle) = found else { return };
+        let Some(handle) = development_host(&debug_id, cx) else { return };
         drop(handle.update(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
     });
+}
+
+/// The window owning this inspector session and its compound, even if the adapter already exited.
+fn extension_host_debugger(debug_id: &str, cx: &App) -> Option<(WindowHandle<Workbench>, Option<crate::debug::session::CompoundRoot>)> {
+    cx.windows().into_iter().find_map(|window| {
+        let handle = window.downcast::<Workbench>()?;
+        let owner = handle.read(cx).ok()?;
+        let session = owner.debug.sessions.iter().chain(&owner.debug.inactive_sessions).find(|session| session.id == debug_id)?;
+        Some((handle, session.compound_root.clone()))
+    })
 }
 
 /// localProcessExtensionHost.ts `attachSession`: a host started with an inspector port in a window a debug session
 /// launched has that session, in whichever window runs it, attach to the port.
 pub(super) fn attach_extension_host_session(host_debug: &ExtensionHostDebug, cx: &mut App) {
     let (Some(debug_id), Some(port)) = (host_debug.debug_id.clone(), host_debug.port) else { return };
+    let break_on_start = host_debug.break_on_start;
     cx.defer(move |cx| {
-        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.debug.sessions_including_inactive().iter().any(|session| session.id == debug_id)));
-        let Some(handle) = found else { return };
+        let Some((handle, root)) = extension_host_debugger(&debug_id, cx) else { return };
+        // Stop can arrive after startup. Reload this development host without the stale inspector flags.
+        if break_on_start && root.is_some_and(|root| root.get()) {
+            let Some(host) = development_host(&debug_id, cx) else { return };
+            let _ = host.update(cx, |host, window, cx| {
+                let debug = &mut host.extension_host_debug;
+                if debug.break_on_start && debug.port == Some(port) {
+                    *debug = ExtensionHostDebug { env: std::mem::take(&mut debug.env), ..Default::default() };
+                    drop(host.execute_command("workbench.action.reloadWindow", vec![], window, cx));
+                }
+            });
+            return;
+        }
         drop(handle.update(cx, |workbench, window, cx| workbench.attach_session(&debug_id, port, window, cx)));
     });
 }

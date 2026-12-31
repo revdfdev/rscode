@@ -1455,7 +1455,7 @@ impl Workbench {
             Some(source) => crate::editor::uri_value(&source.scheme, &source.path),
             None => self.editors.active_tab().expect("drawn for the active tab").document().uri(),
         };
-        let content_menu = self.multi_diff_floating_menu(&toolbar_context, resource, window, cx);
+        let content_menu = self.multi_diff_floating_menu(&toolbar_context, resource, cx);
         let font = self.global_editor_font(window);
         div()
             .id("multi-diff-editor")

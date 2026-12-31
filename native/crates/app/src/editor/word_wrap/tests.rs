@@ -3,6 +3,7 @@
 //! computes fresh, so they check both fresh results.
 
 use super::*;
+use crate::editor::injected_text::{InjectionOwner, WrapWidth};
 use crate::editor::{EditorGroup, TextDocument};
 
 struct Case {
@@ -355,6 +356,37 @@ fn a_line_breaks_inside_its_injected_text() {
     assert_eq!((editor.segment_visible_column(segments[1], 4), editor.wrapped_line_width(1)), (5., Some(6.)));
 }
 
+fn injection(column: usize, content: &str, owner: InjectionOwner) -> InjectedText {
+    let columns = content.chars().count() as f32;
+    InjectedText { position: Position::new(0, column), columns, content: content.into(), wrap: WrapWidth::Chars, owner, id: 0, at_range_start: false }
+}
+
+/// abstractCodeEditorService.ts gives an extension's decoration content to a CSS pseudo element, which the line
+/// breaks do not see: the inline blame stays on its line however long it is.
+#[test]
+fn decoration_content_never_wraps_its_line() {
+    let mut group = editor("aaaa\nbbbb cccc", 6);
+    let editor = group.active_mut().unwrap();
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![injection(4, " blame of the line", InjectionOwner::DecorationContent)]);
+    assert_eq!((editor.view_line_count(), editor.wrapped_line_width(0)), (3, Some(22.)));
+    // On a line that wraps, the last view line ends after the content.
+    let mut on_wrapped = injection(9, " blame", InjectionOwner::DecorationContent);
+    on_wrapped.position.line = 1;
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![on_wrapped]);
+    assert_eq!((editor.view_line_count(), editor.wrapped_line_width(2)), (3, Some(10.)));
+}
+
+/// The view lines of "ab |cccc |dddd|xy" with content drawn before the hint: the breaks stay, the drawn widths count it.
+#[test]
+fn a_break_inside_a_hint_counts_the_decoration_content_drawn_before_it() {
+    let mut group = editor("ab xy", 10);
+    let editor = group.active_mut().unwrap();
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![injection(3, "zz", InjectionOwner::DecorationContent)]);
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![injection(3, "cccc dddd", InjectionOwner::InlayHint)]);
+    let edges = [editor.segment(0), editor.segment(1)].map(|segment| (segment.start, segment.start_injected, segment.end, segment.end_injected));
+    assert_eq!(edges, [(0, 0., 3, 7.), (3, 7., 5, 0.)]);
+}
+
 #[test]
 fn view_lines_map_wrapped_and_folded_lines() {
     let mut group = editor("aaaa bbbb cccc\nx\n  yyy zzzz", 6);
@@ -433,6 +465,23 @@ fn page_moves_count_view_lines() {
     assert_eq!(editor.selection().head, Position::new(0, 6));
     editor.move_vertically(false, false, 5);
     assert_eq!(editor.selection().head, Position::new(0, 0));
+}
+
+/// cursorMoveOperations.ts `moveDown`: every position on a view line of injected text alone is the end of the view
+/// line before it, so the cursor goes on to the next one.
+#[test]
+fn cursor_down_goes_past_view_lines_of_injected_text() {
+    let mut group = editor("aaaa\nbbbb", 6);
+    let editor = group.active_mut().unwrap();
+    editor.set_injected_text(InjectionOwner::DebugInlineValue, vec![injection(4, " cccc dddd eeee", InjectionOwner::DebugInlineValue)]);
+    assert_eq!(editor.view_line(1), 4);
+    editor.set_selections(vec![Selection::caret(Position::new(0, 2))]);
+    editor.move_vertically(true, false, 1);
+    assert_eq!(editor.selection().head, Position::new(1, 2));
+    editor.move_vertically(false, false, 1);
+    assert_eq!(editor.selection().head, Position::new(0, 4));
+    editor.move_vertically(true, true, 1);
+    assert_eq!((editor.selection().anchor, editor.selection().head), (Position::new(0, 4), Position::new(1, 2)));
 }
 
 /// viewModelLines.ts `getViewLinesBracketGuides`: a wrapped line shows a pair's vertical guide only on its view lines

@@ -151,3 +151,40 @@ fn closing_a_peek_from_another_group_removes_its_zone(cx: &mut TestAppContext) {
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().find(|editor| editor.model_id == peek_editor).unwrap().view_zones.len());
     assert_eq!(zones, 0);
 }
+
+/// rscode#1871: a multi-line implementation range stops at `endColumn` and collapses whitespace and newlines to one
+/// space, so each row renders on a single line without overlapping neighboring rows.
+#[gpui::test]
+fn a_multiline_reference_preview_stops_at_end_and_stays_on_one_line(cx: &mut TestAppContext) {
+    let text = "impl Default for App {\n    fn default() -> Self {\n        App { open: true }\n    }\n} // end\n";
+    let (workbench, cx, receiver, dir) = open(cx, "peek-multiline", text);
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 2), link(&dir, 2, 5, 7)]), cx);
+    let location = Location::from_dto(&json!({
+        "uri": exthost::scan::file_uri(&dir.join("a.txt")),
+        "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 5, "endColumn": 2 },
+    }))
+    .unwrap();
+    let preview = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&location)).unwrap();
+    assert_eq!(preview, (String::new(), "impl Default for App { fn default() -> Self { App { open: true } } }".to_string(), " // end".to_string()));
+}
+
+/// rscode#1871: boundary whitespace (including a selected trailing newline) collapses to one space, and a reversed
+/// range produces an empty match without panicking.
+#[gpui::test]
+fn a_multiline_reference_preview_preserves_boundary_space_and_handles_reversed_range(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "peek-boundary", "impl Foo {}\nimpl Bar {}\n");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 2), link(&dir, 2, 1, 2)]), cx);
+    let at = |start_line: usize, end_line: usize| {
+        Location::from_dto(&json!({
+            "uri": exthost::scan::file_uri(&dir.join("a.txt")),
+            "range": { "startLineNumber": start_line, "startColumn": 1, "endLineNumber": end_line, "endColumn": 1 },
+        }))
+        .unwrap()
+    };
+    let trailing_newline = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&at(1, 2))).unwrap();
+    assert_eq!(trailing_newline, (String::new(), "impl Foo {} ".to_string(), "impl Bar {}".to_string()));
+    let reversed = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&at(2, 1))).unwrap();
+    assert_eq!(reversed.1, "");
+}
