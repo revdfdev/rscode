@@ -9,7 +9,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDown
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::editor_view::font_info::{EditorFontStyled as _, resolve_editor_fallbacks, resolve_family};
+use super::editor_view::font_info::{EditorFallbacks, EditorFontStyled as _, resolve_editor_fallbacks, resolve_family};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView, WordWrap, input_preview_wheel};
 use super::scm_tree::TreeRow;
@@ -102,6 +102,8 @@ struct ScmFrameConfig {
     input_min_lines: f32,
     input_max_lines: f32,
     input_word_wrap: WordWrap,
+    /// `scm.inputFontFamily` resolved, once per frame and not per repository input; `None` keeps the workbench's font.
+    input_font: Option<(&'static str, EditorFallbacks)>,
 }
 
 impl ScmFrameConfig {
@@ -1016,7 +1018,7 @@ impl Workbench {
                 // shortcut: the input rows count 34px without their validation message, which the margin above the view
                 // makes up for; measure the input rows if a longer one shows.
                 let view = self.list_view_range("scm-list", self.pane_body_height(SCM_CHANGES_VIEW, window));
-                let frame = self.scm_frame_config();
+                let frame = self.scm_frame_config(window);
                 let mut rows = ScmRows { rows: Vec::new(), top: 0., selected_span: None, view, base_context, contexts: HashMap::new() };
                 for provider in &providers {
                     if show_repositories {
@@ -1078,7 +1080,7 @@ impl Workbench {
         ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }
     }
 
-    fn scm_frame_config(&self) -> ScmFrameConfig {
+    fn scm_frame_config(&self, window: &Window) -> ScmFrameConfig {
         let lines = |key: &str, default: f32| self.setting(key).as_f64().map_or(default, |lines| lines.clamp(1., 50.) as f32);
         ScmFrameConfig {
             view_mode: self.scm_view_mode(),
@@ -1089,6 +1091,7 @@ impl Workbench {
             input_min_lines: lines("scm.inputMinLineCount", 1.),
             input_max_lines: lines("scm.inputMaxLineCount", 10.),
             input_word_wrap: self.input_word_wrap(InputId::ScmInput),
+            input_font: self.scm_input_font_family().map(|list| (resolve_family(&list, window), resolve_editor_fallbacks(&list, window))),
         }
     }
 
@@ -1422,9 +1425,7 @@ impl Workbench {
             .px(px(6.))
             // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
             .text_size(px(self.scm_input_font_size()))
-            .when_some(self.scm_input_font_family(), |field, list| {
-                field.font_family(resolve_family(&list, window)).font_fallbacks(resolve_editor_fallbacks(&list, window))
-            })
+            .when_some(frame.input_font, |field, (family, fallbacks)| field.font_family(family).font_fallbacks(fallbacks))
             .flex()
             .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))
