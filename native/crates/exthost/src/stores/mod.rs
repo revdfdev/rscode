@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::bail;
 use serde_json::{Map, Value};
@@ -28,6 +29,32 @@ pub const POLICY: &str = "ExtensionStores";
 pub const SERVICE_URL_SETTING: &str = "extensions.gallery.serviceUrl";
 /// The installed extension's description key with the id of the store it came from (`metadata.store`).
 pub const STORE_KEY: &str = "store";
+/// Upstream's `ExtensionRequestsTimeoutConfigKey`: the timeout of every request to a store, in milliseconds.
+pub const REQUEST_TIMEOUT_SETTING: &str = "extensions.requestTimeout";
+
+/// The longest timeout, in milliseconds: 24 days, under the `long` of milliseconds curl keeps on Windows.
+const LONGEST_REQUEST_TIMEOUT: u64 = 24 * 24 * 60 * 60 * 1000;
+static REQUEST_TIMEOUT: AtomicU64 = AtomicU64::new(60_000);
+
+/// extensionGalleryService.ts `getRequestTimeout`: a number of milliseconds from 0 up, else 60000. Upstream's
+/// requestService.ts sets no timeout for 0; here 0 and a longer value are the longest timeout.
+pub fn request_timeout_of(setting: Option<&Value>) -> Duration {
+    let millis = match setting.and_then(Value::as_f64) {
+        Some(millis) if millis == 0.0 => LONGEST_REQUEST_TIMEOUT,
+        Some(millis) if millis > 0.0 => (millis as u64).clamp(1, LONGEST_REQUEST_TIMEOUT),
+        _ => 60_000,
+    };
+    Duration::from_millis(millis)
+}
+
+/// The value of `extensions.requestTimeout`, an application setting, for the requests of every store from now on.
+pub fn set_request_timeout(setting: Option<&Value>) {
+    REQUEST_TIMEOUT.store(request_timeout_of(setting).as_millis() as u64, Ordering::Relaxed);
+}
+
+fn request_timeout() -> Duration {
+    Duration::from_millis(REQUEST_TIMEOUT.load(Ordering::Relaxed))
+}
 
 /// The protocol a store speaks, the `type` of its entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

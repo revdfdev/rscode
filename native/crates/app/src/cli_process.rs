@@ -39,6 +39,7 @@ pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[Sc
     };
     // cliProcessMain.ts reads the default profile's settings whatever `--profile` is.
     let default_settings = default_profile_settings(&profiles.default_profile().settings_resource);
+    exthost::stores::set_request_timeout(default_settings.get(exthost::stores::REQUEST_TIMEOUT_SETTING));
     let installer = Installer {
         user: &user,
         system,

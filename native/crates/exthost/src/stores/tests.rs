@@ -680,3 +680,18 @@ fn an_extension_key_parses_as_upstream_s() {
         assert_eq!(parse_extension_key(key), None, "{key}");
     }
 }
+
+#[test]
+fn the_request_timeout_follows_the_setting_as_upstream_reads_it() {
+    let timeout = |setting: Option<Value>| request_timeout_of(setting.as_ref());
+    assert_eq!(timeout(None), Duration::from_secs(60));
+    assert_eq!(timeout(Some(json!(300_000))), Duration::from_secs(300));
+    assert_eq!(timeout(Some(json!(1500.7))), Duration::from_millis(1500));
+    assert_eq!(timeout(Some(json!(0.2))), Duration::from_millis(1));
+    for ignored in [json!(-1), json!("300000"), json!(null), json!(true)] {
+        assert_eq!(timeout(Some(ignored.clone())), Duration::from_secs(60), "{ignored}");
+    }
+    let longest = Duration::from_secs(24 * 24 * 60 * 60);
+    assert_eq!(timeout(Some(json!(0))), longest);
+    assert_eq!(timeout(Some(json!(1e300))), longest);
+}

@@ -4,7 +4,6 @@
 //! An extension is `zed.<id>` by the GitHub owner of its repository; the registry lists only what this host can run.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, bail};
 use serde_json::Value;
@@ -45,7 +44,7 @@ impl ZedStore {
     fn get(&self, url: &str) -> anyhow::Result<Response> {
         let agent = format!("VSCode {} (Code - OSS)", self.product_version);
         let headers = [("Accept", "*/*"), ("User-Agent", agent.as_str())];
-        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })
+        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: super::request_timeout() })
     }
 
     /// The `data` rows of a registry answer.
@@ -265,7 +264,7 @@ pub fn readme(repository: Option<&str>, id: &str, description: &str, product_ver
     let Some(url) = repository.and_then(|repository| readme_url(repository, id)) else { return description.to_owned() };
     let agent = format!("VSCode {product_version} (Code - OSS)");
     let headers = [("Accept", "text/plain"), ("User-Agent", agent.as_str())];
-    match request(&Request { url: &url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) }) {
+    match request(&Request { url: &url, method: "GET", headers: &headers, body: None, timeout: super::request_timeout() }) {
         Ok(response) if response.status == 200 => String::from_utf8_lossy(&response.body).into_owned(),
         _ => description.to_owned(),
     }
