@@ -91,3 +91,16 @@ fn holds_file_finds_a_regular_file() {
     assert!(!holds_file(&package, "missing.toml").unwrap());
     assert!(!holds_file(&tar_gz(&[TarEntry::Symlink("extension.toml", "grammars")]), "extension.toml").unwrap());
 }
+
+/// A package the install refuses is not kept as a download.
+#[test]
+fn holds_file_refuses_what_open_refuses() {
+    let manifest = || TarEntry::File("extension.toml", b"id = \"toml\"", 0o644);
+    let refused = |entry: TarEntry| format!("{:#}", holds_file(&tar_gz(&[manifest(), entry]), "extension.toml").unwrap_err());
+    assert_eq!(refused(TarEntry::HardLink("./hard", "extension.toml")), "The package entry ./hard is a Link, which a package may not hold.");
+    assert_eq!(refused(TarEntry::Symlink("./up", "../outside")), "The symbolic link up points outside the package.");
+    // The limit counts the files it skips: 11 bytes of manifest and 6 of data.
+    let bytes = tar_gz(&[manifest(), TarEntry::File("data", b"123456", 0o644)]);
+    assert!(Package::read(&bytes, 17, |_| false).is_ok());
+    assert_eq!(Package::read(&bytes, 16, |_| false).unwrap_err().to_string(), "The unpacked archive exceeds the size limit.");
+}
