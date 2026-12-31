@@ -1190,7 +1190,7 @@ pub fn is_extension_identifier(id: &str) -> bool {
 
 fn replace(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
-    let tmp = path.with_added_extension(format!("{}.tmp", getrandom::u64()?));
+    let tmp = temporary_location(path)?;
     let mut file = std::fs::File::create_new(&tmp)?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
@@ -1199,6 +1199,13 @@ fn replace(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         return Err(error.into());
     }
     Ok(())
+}
+
+/// Where `replace` writes before the rename. It starts with a `.`, as `ExtensionsDownloader` names its `.<uuid>`, so
+/// `clean_up_downloads` never reads it as a package: `a.b-2.0.0-linux-x64.<n>.tmp` would parse as version 2.0.0.
+fn temporary_location(path: &Path) -> anyhow::Result<PathBuf> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(path.with_file_name(format!(".{name}.{}.tmp", getrandom::u64()?)))
 }
 
 /// `ExtensionsDownloader`'s `cache`.

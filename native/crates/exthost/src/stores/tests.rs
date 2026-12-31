@@ -653,13 +653,17 @@ fn the_download_cache_keeps_the_newest_version_of_the_last_twenty_packages() {
     for index in 0..19 {
         write(&format!("gallery/old.e{index}-1.0.0"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600 * (index + 1)));
     }
+    // A download of a newer version still in progress neither replaces c.d 2.0.0 nor takes a place of the twenty.
+    let in_progress = temporary_location(&root.join("gallery/c.d-3.0.0-linux-x64")).unwrap();
+    std::fs::File::create(&in_progress).unwrap();
     clean_up_downloads(&root);
     let left = |store: &str| {
         let mut names: Vec<String> = std::fs::read_dir(root.join(store)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
     };
-    let mut gallery = vec!["a.b-1.10.0".to_owned(), "a.b-1.10.0.1234.tmp".to_owned(), "c.d-2.0.0-linux-x64".to_owned()];
+    let in_progress = in_progress.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut gallery = vec!["a.b-1.10.0".to_owned(), "a.b-1.10.0.1234.tmp".to_owned(), "c.d-2.0.0-linux-x64".to_owned(), in_progress];
     gallery.extend((2..19).map(|index| format!("old.e{index}-1.0.0")));
     gallery.sort();
     assert_eq!(left("gallery"), gallery);
