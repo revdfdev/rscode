@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -557,15 +559,78 @@ fn the_scm_input_keeps_its_first_line_at_the_top_in_its_font_size(cx: &mut TestA
     assert_eq!(first_line(&workbench, cx), (3., 20., 2. * 30. + 4. + 2.));
 }
 
-/// scmInput.ts `_getEditorFontFamily`: the input is drawn in `scm.inputFontFamily` (rscode#1870).
-#[gpui::test]
-fn the_scm_input_follows_its_font_family_setting(cx: &mut TestAppContext) {
+/// GPUI's `NoopTextSystem`, except that each family is a font of its own, as gpui's `GlyphBoxTextSystem` wraps it: every
+/// name resolves to itself, and two names never to the same font, whatever fonts the machine has (rscode#2160).
+#[derive(Default)]
+struct FamilyTextSystem {
+    families: Mutex<Vec<gpui::SharedString>>,
+}
+
+impl gpui::PlatformTextSystem for FamilyTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        gpui::NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        gpui::NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+        let mut families = self.families.lock().unwrap();
+        let index = match families.iter().position(|family| *family == descriptor.family) {
+            Some(index) => index,
+            None => {
+                families.push(descriptor.family.clone());
+                families.len() - 1
+            }
+        };
+        Ok(gpui::FontId(index + 1))
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> {
+        gpui::NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(&self, params: &gpui::RenderGlyphParams, raster_bounds: gpui::Bounds<gpui::DevicePixels>) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
+        gpui::NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: gpui::FontId, font_size: gpui::Pixels) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+/// scmInput.ts `_getEditorFontFamily`: the input is drawn in `scm.inputFontFamily` (rscode#1870). On
+/// `FamilyTextSystem`, so the editor's family and a custom one are two different fonts on every machine.
+#[test]
+fn the_scm_input_follows_its_font_family_setting() {
     use crate::workbench::input_box_view::InputId;
-    let (workbench, cx) = wrapping_input("scm-input-font", cx);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, Arc::new(FamilyTextSystem::default()));
+    let (workbench, cx) = wrapping_input("scm-input-font", &mut app);
     cx.simulate_input("fix");
     let font = |setting: &str, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, _, cx| {
-            workbench.update_user_setting("editor.fontFamily", json!("Menlo"));
+            workbench.update_user_setting("editor.fontFamily", json!("Lilex"));
             workbench.update_user_setting("scm.inputFontFamily", json!(setting));
             cx.notify();
         });
@@ -573,13 +638,15 @@ fn the_scm_input_follows_its_font_family_setting(cx: &mut TestAppContext) {
         workbench.read_with(cx, |workbench, _| (workbench.scm_input_font_family(), workbench.input_drawn_font(InputId::ScmInput).unwrap()))
     };
     let resolved = |family: &str, cx: &mut VisualTestContext| cx.update(|window, _| crate::workbench::editor_view::font_info::resolve_family(family, window).to_string());
-    let menlo = resolved("Menlo", cx);
-    let courier = resolved("Courier New", cx);
+    let editor = resolved("Lilex", cx);
+    let custom = resolved("IBM Plex Sans", cx);
+    assert_eq!((editor.as_str(), custom.as_str()), ("Lilex", "IBM Plex Sans"));
     let (family, drawn) = font("default", cx);
     assert_eq!(family, None);
-    assert_ne!(drawn, menlo);
-    assert_eq!(font("Editor", cx), (Some("Menlo".into()), menlo));
-    assert_eq!(font("Courier New", cx), (Some("Courier New".into()), courier));
+    assert_ne!(drawn, editor);
+    assert_ne!(drawn, custom);
+    assert_eq!(font("Editor", cx), (Some("Lilex".into()), editor));
+    assert_eq!(font("IBM Plex Sans", cx), (Some("IBM Plex Sans".into()), custom));
 }
 
 /// A window with two repositories and the first one's SCM input focused.
