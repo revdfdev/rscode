@@ -148,63 +148,70 @@ impl MainThread for WorkbenchMainThread {
     }
 
     fn flush(&mut self, session: &mut Session) {
-        self.apply_finished_jobs(session);
-        for message in self.messages.try_iter() {
-            if let Some(work) = message.files {
-                work.run(&mut Providers { session: &mut *session });
-                continue;
-            }
-            if let Some((job, reply)) = message.extensions {
-                self.installer.queue(job, reply);
-                continue;
-            }
-            if (message.proxy, message.method) == ("workbench", "stopExtensionHost") {
-                session.host.terminate();
-                continue;
-            }
-            if (message.proxy, message.method) == ("workbench", "setWorkspaceFolders") {
-                if let Some(workspace) = session.workspace.as_mut() {
-                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).collect());
+        // Rounds until one finds no finished job and no message: a call that waits for the host pumps the session,
+        // and that pump takes the wake of a job or a message that came meanwhile.
+        loop {
+            self.apply_finished_jobs(session);
+            let mut idle = true;
+            for message in self.messages.try_iter() {
+                idle = false;
+                if let Some(work) = message.files {
+                    work.run(&mut Providers { session: &mut *session });
+                    continue;
                 }
-                continue;
-            }
-            if (message.proxy, message.method) == ("workbench", "resolveTextContent") {
-                let content = self.resolve_text_content(session, &message.args[0]);
-                drop(message.reply.expect("resolveTextContent waits for its answer").send(content));
-                continue;
-            }
-            if std::env::var_os("EXTHOST_TRACE").is_some() {
-                eprintln!("main> {}.{} {}", message.proxy, message.method, Value::Array(message.args.clone()));
-            }
-            let command_activation = (message.proxy, message.method) == ("ExtHostExtensionService", "$activateByEvent")
-                && message.args.first().and_then(Value::as_str).is_some_and(|event| event.starts_with("onCommand:"));
-            let req = if message.cancellable {
-                session.notify_cancellable(message.proxy, message.method, message.args)
-            } else {
-                let mut args: Vec<Arg> = message.args.into_iter().map(Arg::from_value).collect();
-                // extHostWebview.ts `$onMessage` reads its last argument as a SerializableObjectWithBuffers of VSBuffers,
-                // which the workbench passes as base64 strings.
-                if (message.proxy, message.method) == ("ExtHostWebviews", "$onMessage") && let Some(Arg::Json(encoded)) = args.pop() {
-                    let buffers: Vec<Vec<u8>> = encoded.as_array().into_iter().flatten().map(|text| STANDARD.decode(text.as_str().unwrap_or_default()).unwrap_or_default()).collect();
-                    let json = (0..buffers.len()).map(|index| json!({ "$$ref$$": index })).collect();
-                    args.push(Arg::JsonWithBuffers { json, buffers });
+                if let Some((job, reply)) = message.extensions {
+                    self.installer.queue(job, reply);
+                    continue;
                 }
-                // webviewViewPane.ts passes the title it was never given as `undefined`, which the view's getter returns.
-                if (message.proxy, message.method) == ("ExtHostWebviewViews", "$resolveWebviewView") && matches!(args.get(2), Some(Arg::Json(Value::Null))) {
-                    args[2] = Arg::Undefined;
+                if (message.proxy, message.method) == ("workbench", "stopExtensionHost") {
+                    session.host.terminate();
+                    continue;
                 }
-                match TOKEN_METHODS.contains(&(message.proxy, message.method)) {
-                    true => session.send_cancellable_request(message.proxy, message.method, args),
-                    false => session.send_request(message.proxy, message.method, args),
+                if (message.proxy, message.method) == ("workbench", "setWorkspaceFolders") {
+                    if let Some(workspace) = session.workspace.as_mut() {
+                        workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).collect());
+                    }
+                    continue;
                 }
-            };
-            match message.reply {
-                Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, command_activation, reply }),
-                None => session.forget_result(req),
+                if (message.proxy, message.method) == ("workbench", "resolveTextContent") {
+                    let content = self.resolve_text_content(session, &message.args[0]);
+                    drop(message.reply.expect("resolveTextContent waits for its answer").send(content));
+                    continue;
+                }
+                if std::env::var_os("EXTHOST_TRACE").is_some() {
+                    eprintln!("main> {}.{} {}", message.proxy, message.method, Value::Array(message.args.clone()));
+                }
+                let command_activation = (message.proxy, message.method) == ("ExtHostExtensionService", "$activateByEvent")
+                    && message.args.first().and_then(Value::as_str).is_some_and(|event| event.starts_with("onCommand:"));
+                let req = if message.cancellable {
+                    session.notify_cancellable(message.proxy, message.method, message.args)
+                } else {
+                    let mut args: Vec<Arg> = message.args.into_iter().map(Arg::from_value).collect();
+                    // extHostWebview.ts `$onMessage` reads its last argument as a SerializableObjectWithBuffers of VSBuffers,
+                    // which the workbench passes as base64 strings.
+                    if (message.proxy, message.method) == ("ExtHostWebviews", "$onMessage") && let Some(Arg::Json(encoded)) = args.pop() {
+                        let buffers: Vec<Vec<u8>> = encoded.as_array().into_iter().flatten().map(|text| STANDARD.decode(text.as_str().unwrap_or_default()).unwrap_or_default()).collect();
+                        let json = (0..buffers.len()).map(|index| json!({ "$$ref$$": index })).collect();
+                        args.push(Arg::JsonWithBuffers { json, buffers });
+                    }
+                    // webviewViewPane.ts passes the title it was never given as `undefined`, which the view's getter returns.
+                    if (message.proxy, message.method) == ("ExtHostWebviewViews", "$resolveWebviewView") && matches!(args.get(2), Some(Arg::Json(Value::Null))) {
+                        args[2] = Arg::Undefined;
+                    }
+                    match TOKEN_METHODS.contains(&(message.proxy, message.method)) {
+                        true => session.send_cancellable_request(message.proxy, message.method, args),
+                        false => session.send_request(message.proxy, message.method, args),
+                    }
+                };
+                match message.reply {
+                    Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, command_activation, reply }),
+                    None => session.forget_result(req),
+                }
+            }
+            if idle {
+                break;
             }
         }
-        // A job can finish while a call above waits for the host, whose pump then takes the installer's wake.
-        self.apply_finished_jobs(session);
         let mut still_waiting = Vec::new();
         for mut call in self.waiting.drain(..) {
             match session.take_result(call.req) {
