@@ -3,7 +3,7 @@
 //! tasks of a VSIX (`InstallExtensionInProfileTask`, `UninstallExtensionInProfileTask`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -469,7 +469,11 @@ impl UserExtensions {
             }
             let manifest_file = temp.join("package.json");
             let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file)?)?;
-            installed(manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({})));
+            let metadata = manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({}));
+            if !metadata.is_object() && !metadata.is_null() {
+                bail!("The __metadata of package.json is not an object.");
+            }
+            installed(metadata);
             let mut text = Vec::new();
             manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
             std::fs::write(&manifest_file, text)?;
@@ -600,7 +604,11 @@ impl WindowExtensions {
 }
 
 /// The disk part of `WindowExtensions::run`: the extensions to start and the ids to stop once `job` is done.
+/// One job at a time in the process: the installer of an ended session can still run beside the next session's, and
+/// each job reads `extensions.json` and writes it back.
 pub fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Job) -> anyhow::Result<(Vec<ScannedExtension>, Vec<String>)> {
+    static DISK: Mutex<()> = Mutex::new(());
+    let _disk = DISK.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(match job {
         Job::InstallVsix(vsix) => {
             let installed = user.install_vsix(&vsix)?;
@@ -630,7 +638,7 @@ type DiskResult = anyhow::Result<(Vec<ScannedExtension>, Vec<String>)>;
 
 /// Runs `run_on_disk` for each job on a thread of its own, one at a time and in order, and wakes the session when one
 /// is done. The session thread keeps serving the host while a package unpacks, as upstream installs in the shared
-/// process. `R` is what answers the job.
+/// process. The jobs queued when the session ends still run. `R` is what answers the job.
 pub struct Installer<R> {
     jobs: Sender<(Job, R)>,
     done: Receiver<(DiskResult, R)>,
@@ -642,9 +650,7 @@ impl<R: Send + 'static> Installer<R> {
         let (finished, done) = channel();
         std::thread::spawn(move || {
             for (job, reply) in queue {
-                if finished.send((run_on_disk(&user, &builtins, job), reply)).is_err() {
-                    break;
-                }
+                let _ = finished.send((run_on_disk(&user, &builtins, job), reply));
                 waker.wake();
             }
         });

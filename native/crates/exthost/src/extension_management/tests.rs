@@ -238,19 +238,78 @@ fn skips_an_invalid_extension() {
 
 #[test]
 fn the_installer_runs_jobs_in_order_on_its_own_thread_and_wakes_the_session() {
+    let fixture = Fixture::new("installer-order");
     let inbox = crate::Inbox::default();
-    let installer = Installer::new(UserExtensions::new(std::env::temp_dir().join("installer-none"), "1.151.0"), Vec::new(), inbox.waker());
-    installer.queue(Job::InstallFolder(PathBuf::from("/nonexistent/installer-folder")), 1);
+    let installer = Installer::new(fixture.extensions.clone(), Vec::new(), inbox.waker());
+    installer.queue(Job::InstallFolder(fixture.root.join("missing")), 1);
     installer.queue(Job::Delta(Vec::new(), vec!["a.b".into()]), 2);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut done = Vec::new();
-    while done.len() < 2 {
-        assert!(std::time::Instant::now() < deadline, "the installer did not finish its jobs");
-        done.extend(installer.finished());
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let done = finished_jobs(&installer, 2);
     assert_eq!(done.iter().map(|(_, reply)| *reply).collect::<Vec<_>>(), [1, 2]);
     assert!(done[0].0.is_err(), "a missing folder does not install");
     assert_eq!(done[1].0.as_ref().unwrap().1, ["a.b"]);
     assert!(matches!(inbox.receiver.try_recv(), Ok(crate::Incoming::Wake)));
+}
+
+/// Waits for `count` jobs of `installer`.
+fn finished_jobs(installer: &Installer<i32>, count: usize) -> Vec<(DiskResult, i32)> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut done = Vec::new();
+    while done.len() < count {
+        assert!(std::time::Instant::now() < deadline, "the installer finished {} of {count} jobs", done.len());
+        done.extend(installer.finished());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    done
+}
+
+fn named_vsix(fixture: &Fixture, name: &str, metadata: Value) -> Job {
+    let manifest = json!({ "name": name, "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" }, "__metadata": metadata }).to_string();
+    let file = fixture.root.join(format!("{name}.vsix"));
+    std::fs::write(&file, write_stored(&[("extension/package.json", manifest.as_bytes())])).unwrap();
+    Job::InstallVsix(file)
+}
+
+#[test]
+fn a_package_with_invalid_metadata_fails_and_the_next_job_installs() {
+    let fixture = Fixture::new("installer-metadata");
+    let installer = Installer::new(fixture.extensions.clone(), Vec::new(), crate::Inbox::default().waker());
+    installer.queue(named_vsix(&fixture, "number", json!(1)), 1);
+    installer.queue(named_vsix(&fixture, "null", Value::Null), 2);
+    let done = finished_jobs(&installer, 2);
+    assert_eq!(done[0].0.as_ref().unwrap_err().to_string(), "The __metadata of package.json is not an object.");
+    assert!(done[1].0.is_ok());
+    assert_eq!(fixture.profile_ids(), [("port.null".to_owned(), "port.null-1.0.0".to_owned())]);
+}
+
+#[test]
+fn jobs_queued_when_the_session_ends_still_install() {
+    let fixture = Fixture::new("installer-dropped");
+    let installer = Installer::new(fixture.extensions.clone(), Vec::new(), crate::Inbox::default().waker());
+    let jobs: Vec<Job> = ["one", "two", "three"].map(|name| named_vsix(&fixture, name, json!({}))).into();
+    for job in jobs {
+        installer.queue(job, 0);
+    }
+    drop(installer);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Not `profile()`, which creates a missing file beside the installer. A half-written file does not parse yet.
+    let installed = || std::fs::read_to_string(&fixture.extensions.extensions_file).ok().and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok()).map_or(0, |entries| entries.len());
+    while installed() < 3 {
+        assert!(std::time::Instant::now() < deadline, "the queued jobs did not install");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The installer of an ended session can still run beside the one of the next session or another window.
+#[test]
+fn installers_of_one_folder_keep_each_others_extensions() {
+    let fixture = Fixture::new("installer-shared");
+    let installers = [0, 1].map(|_| Installer::new(fixture.extensions.clone(), Vec::new(), crate::Inbox::default().waker()));
+    let jobs: Vec<Job> = (0..40).map(|index| named_vsix(&fixture, &format!("sample{index}"), json!({}))).collect();
+    for (index, job) in jobs.into_iter().enumerate() {
+        installers[index % 2].queue(job, 0);
+    }
+    for installer in &installers {
+        assert!(finished_jobs(installer, 20).iter().all(|(result, _)| result.is_ok()));
+    }
+    assert_eq!(fixture.profile_ids().len(), 40);
 }
