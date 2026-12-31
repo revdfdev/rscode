@@ -394,10 +394,8 @@ impl UserExtensions {
 
     fn write_profile(&self, file: &Path, entries: &[Value]) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.folder)?;
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        Ok(std::fs::write(file, serde_json::to_string(entries)?)?)
+        // Renamed into place: a window that scans while an installer of an ended session writes reads all of it.
+        Ok(config::service::write_user_data_file(file, serde_json::to_string(entries)?.as_bytes())?)
     }
 
     /// The default profile's `extensions.json`, which also lists the application scoped extensions of every profile.
