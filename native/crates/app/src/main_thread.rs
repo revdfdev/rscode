@@ -148,10 +148,7 @@ impl MainThread for WorkbenchMainThread {
     }
 
     fn flush(&mut self, session: &mut Session) {
-        for (result, reply) in self.installer.finished() {
-            let result = result.and_then(|(to_add, to_remove)| self.extensions.apply(session, to_add, to_remove));
-            let _ = reply.send(result.map_err(|error| format!("{error:#}")));
-        }
+        self.apply_finished_jobs(session);
         for message in self.messages.try_iter() {
             if let Some(work) = message.files {
                 work.run(&mut Providers { session: &mut *session });
@@ -206,6 +203,8 @@ impl MainThread for WorkbenchMainThread {
                 None => session.forget_result(req),
             }
         }
+        // A job can finish while a call above waits for the host, whose pump then takes the installer's wake.
+        self.apply_finished_jobs(session);
         let mut still_waiting = Vec::new();
         for mut call in self.waiting.drain(..) {
             match session.take_result(call.req) {
@@ -227,6 +226,21 @@ impl MainThread for WorkbenchMainThread {
 }
 
 impl WorkbenchMainThread {
+    /// Applies the installer's finished jobs and answers them, until none is left: applying one waits for the host,
+    /// and a job that finishes meanwhile has no wake left to bring the session back.
+    fn apply_finished_jobs(&mut self, session: &mut Session) {
+        loop {
+            let finished = self.installer.finished();
+            if finished.is_empty() {
+                return;
+            }
+            for (result, reply) in finished {
+                let result = result.and_then(|(to_add, to_remove)| self.extensions.apply(session, to_add, to_remove));
+                let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+            }
+        }
+    }
+
     /// Runs one request on the GPUI thread and waits for its answer.
     fn ask(&self, proxy: &'static str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
         let (reply, receiver) = channel();
