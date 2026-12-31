@@ -292,7 +292,7 @@ impl WorkbenchMainThread {
             saved_or_missing => return Ok(saved_or_missing),
         };
         if let Err(error) = files::write_file(&mut Providers { session }, &resource(uri), &bytes) {
-            return Err(serialized_error(&format!("Unable to write file '{}' ({error})", uri_text(uri))));
+            return Err(serialized_error(&crate::nls::localize_args("vs/platform/files/common/fileService#err.write", "Unable to write file '{0}' ({1})", &[&uri_text(uri), &error.to_string()])));
         }
         self.ask("workbench", "providerSaved", vec![uri.clone()])
     }

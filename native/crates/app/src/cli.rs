@@ -130,7 +130,12 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
             Err(_) => {}
         }
     }
-    let shows_output = parsed.flag("verbose") || parsed.flag("status");
+    // Without a display the app can only forward to a running instance or report a startup error.
+    #[cfg(target_os = "linux")]
+    let missing_display = crate::missing_display();
+    #[cfg(not(target_os = "linux"))]
+    let missing_display = false;
+    let shows_output = missing_display || parsed.flag("verbose") || parsed.flag("status");
     let mut child = match spawn_app(&argv, shows_output) {
         Ok(child) => child,
         Err(error) => {
@@ -152,7 +157,10 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
         let _ = reader.join();
     }
     if shows_output {
-        let _ = child.wait();
+        let status = child.wait();
+        if missing_display {
+            return status.ok().and_then(|status| status.code()).unwrap_or(1);
+        }
     }
     0
 }

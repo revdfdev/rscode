@@ -43,7 +43,7 @@ impl Workbench {
         });
     }
 
-    fn user_data(&self) -> PathBuf {
+    pub(super) fn user_data(&self) -> PathBuf {
         self.settings.lock().unwrap().user_home().parent().expect("the user home is <user data>/User").to_path_buf()
     }
 

@@ -69,12 +69,13 @@ impl Workbench {
     /// Inside a running session the snippet is merged into the current placeholders (`SnippetSession.merge`); a
     /// trivial one, or one that does not match them, leaves the cursors at the end of the inserted text.
     pub(super) fn insert_snippets(&mut self, insert: SnippetInsert, cx: &mut Context<Self>) {
+        let workspace = self.folder.as_ref().map(|tree| &tree.workspace);
         let Some(editor) = self.editors.active_mut() else { return };
         if insert.undo_stop_before {
             editor.push_undo_stop();
         }
         let version = editor.alternative_version_id();
-        let (edits, selections, texts) = snippet_edits(editor, &self.languages, insert.snippets, insert.clipboard);
+        let (edits, selections, texts) = snippet_edits(editor, &self.languages, workspace, insert.snippets, insert.clipboard);
         let trivial = texts.iter().all(|text| text.stops.iter().all(|(index, _)| *index == 0));
         let merging = editor.snippet_session.is_some();
         let pairs = self.languages.rules(&editor.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();

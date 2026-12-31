@@ -4,13 +4,16 @@
 //! `extensions.gallery.serviceUrl` replaces the list and locks it. Every call that depends on a store's kind goes through
 //! `Client`. The shared model is upstream's `IGalleryExtension` with the store it came from.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::bail;
 use serde_json::{Map, Value};
 
 use crate::scan::ScannedExtension;
-use vscode::Gallery;
+use vscode::{Gallery, InstallError};
 
 pub(crate) mod static_registry;
 pub use static_registry::{PageSnapshot, RegistryPackage};
@@ -513,8 +516,8 @@ impl Stores {
     pub fn install_store(&self, id: &str, installed: Option<&ScannedExtension>, requested: Option<&str>) -> anyhow::Result<Option<String>> {
         match installed.map(|extension| self.installed_store(extension)) {
             Some(InstalledStore::Enabled(store)) => Ok(Some(store.id.clone())),
-            Some(InstalledStore::Disabled(store)) => bail!("The extension '{id}' cannot be installed because its store '{}' is disabled.", store.name),
-            Some(InstalledStore::Removed(store)) => bail!("The extension '{id}' cannot be installed because its store '{store}' was removed."),
+            Some(InstalledStore::Disabled(store)) => bail!(InstallError::StoreDisabled(id.into(), store.name.clone())),
+            Some(InstalledStore::Removed(store)) => bail!(InstallError::StoreRemoved(id.into(), store)),
             Some(InstalledStore::None) | None => Ok(requested.map(str::to_owned)),
         }
     }
@@ -523,8 +526,8 @@ impl Stores {
     fn enabled_store(&self, extension: &str, id: &str) -> anyhow::Result<&Store> {
         match self.get(id) {
             Some(store) if store.enabled => Ok(store),
-            Some(store) => bail!("The extension '{extension}' cannot be installed because its store '{}' is disabled.", store.name),
-            None => bail!("The extension '{extension}' cannot be installed because its store '{id}' was removed."),
+            Some(store) => bail!(InstallError::StoreDisabled(extension.into(), store.name.clone())),
+            None => bail!(InstallError::StoreRemoved(extension.into(), id.into())),
         }
     }
 
@@ -535,7 +538,7 @@ impl Stores {
             None => self.enabled().collect(),
         };
         if stores.is_empty() {
-            bail!("The extension '{extension}' cannot be installed because no extension store is enabled. Enable one in Extensions: Manage Stores...");
+            bail!(InstallError::NoStore(extension.into()));
         }
         Ok(stores)
     }
@@ -609,7 +612,7 @@ impl Stores {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("The extension '{id}' cannot be installed because it was not found.")))
+        Err(last_error.unwrap_or_else(|| InstallError::NotFound(id.into(), None).into()))
     }
 
     /// `getAllDepsAndPackExtensions` in `store`, else in the first enabled store: what an install brings along.
@@ -682,16 +685,24 @@ impl Stores {
                         && (!store.enabled
                             || store.publisher_authority() != extension.publisher_authority)) =>
             {
-                bail!("The source of '{}' changed or was disabled.", extension.id)
+                bail!(InstallError::SourceChanged(extension.id.clone()))
             }
             Some(store) => Ok(store.client(&self.product_version, &self.registry_cache)),
-            None => bail!("The store '{}' of '{}' was removed.", extension.store, extension.id),
+            None => bail!(InstallError::StoreRemoved(extension.id.clone(), extension.store.clone())),
         }
     }
 
     /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
+        static CLEAN_UP: std::sync::Once = std::sync::Once::new();
+        CLEAN_UP.call_once(|| clean_up_downloads(folder));
         self.client_of(extension)?.download(extension, operation, folder, verify_signature)
+    }
+
+    /// `download` of each extension, `OVERLAP` at once: their files in the same order, or the first error once the
+    /// others ended (`joinAllSettled`). What they downloaded stays in `folder` for the next try.
+    pub fn download_all(&self, extensions: &[GalleryExtension], operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<Vec<PathBuf>> {
+        overlapping(extensions, |extension| self.download(extension, operation, folder, verify_signature)).into_iter().collect()
     }
 
     /// The workbench narrows the list to a single VSIX source before opening the pickers.
@@ -725,6 +736,32 @@ impl Stores {
     pub fn get_changelog(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
         self.client_of(extension)?.changelog(extension)
     }
+}
+
+/// NSURLSession opens 6 connections to an HTTP/1.1 host. A request past them waits with its timeout running.
+const OVERLAP: usize = 6;
+
+/// `ask` for each item, `OVERLAP` at once, the answers in the items' order. A thread ends with its first failure, so a
+/// store that never answers costs one timeout and not one per item.
+fn overlapping<T: Sync, R: Send + Sync>(items: &[T], ask: impl Fn(&T) -> anyhow::Result<R> + Sync) -> Vec<anyhow::Result<R>> {
+    let answers: Vec<OnceLock<anyhow::Result<R>>> = items.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        Some((index, items.get(index)?))
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..OVERLAP.min(items.len()) {
+            scope.spawn(|| {
+                while let Some((index, item)) = take() {
+                    if answers[index].get_or_init(|| ask(item)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    answers.into_iter().map(|answer| answer.into_inner().unwrap_or_else(|| Err(anyhow::anyhow!("Not asked: the requests before it failed.")))).collect()
 }
 
 /// A problem of a list that is not the user's, which no settings.json marker can show.
@@ -1149,6 +1186,71 @@ pub fn extension_key(extension: &GalleryExtension) -> String {
 pub fn is_extension_identifier(id: &str) -> bool {
     let part = |part: &str| part.chars().next().is_some_and(|first| first.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     id.split_once('.').is_some_and(|(publisher, name)| part(publisher) && part(name))
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let tmp = temporary_location(path)?;
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Where `replace` writes before the rename. It starts with a `.`, as `ExtensionsDownloader` names its `.<uuid>`, so
+/// `clean_up_downloads` never reads it as a package: `a.b-2.0.0-linux-x64.<n>.tmp` would parse as version 2.0.0.
+fn temporary_location(path: &Path) -> anyhow::Result<PathBuf> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(path.with_file_name(format!(".{name}.{}.tmp", getrandom::u64()?)))
+}
+
+/// `ExtensionsDownloader`'s `cache`.
+const CACHED_PACKAGES: usize = 20;
+
+/// `ExtensionsDownloader.cleanUp`, per store folder.
+pub fn clean_up_downloads(folder: &Path) {
+    let mut newest: HashMap<(std::ffi::OsString, String), ((u64, u64, u64), PathBuf, std::time::SystemTime)> = HashMap::new();
+    let mut outdated = Vec::new();
+    for store in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for package in std::fs::read_dir(store.path()).into_iter().flatten().flatten() {
+            let name = package.file_name();
+            let Some((id, version)) = name.to_str().and_then(parse_extension_key) else { continue };
+            let Ok(modified) = package.metadata().and_then(|metadata| metadata.modified()) else { continue };
+            let key = (store.file_name(), id.to_lowercase());
+            if newest.get(&key).is_none_or(|(kept, ..)| version > *kept) {
+                outdated.extend(newest.insert(key, (version, package.path(), modified)).map(|(_, older, _)| older));
+            } else {
+                outdated.push(package.path());
+            }
+        }
+    }
+    let mut kept: Vec<_> = newest.into_values().collect();
+    kept.sort_by_key(|(_, _, modified)| *modified);
+    let surplus = kept.len().saturating_sub(CACHED_PACKAGES);
+    outdated.extend(kept.into_iter().take(surplus).map(|(_, path, _)| path));
+    for path in outdated {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// `ExtensionKey.parse`.
+fn parse_extension_key(key: &str) -> Option<(&str, (u64, u64, u64))> {
+    key.match_indices('-').rev().find_map(|(at, _)| {
+        let (id, rest) = (&key[..at], &key[at + 1..]);
+        let version = match rest.split_once('-') {
+            Some((_, "")) => return None,
+            Some((version, _)) => version,
+            None => rest,
+        };
+        let number = |part: &str| if part.bytes().all(|byte| byte.is_ascii_digit()) { part.parse::<u64>().ok() } else { None };
+        let mut parts = version.split('.').map(number);
+        let (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+        id.split_once('.').filter(|(publisher, name)| !publisher.is_empty() && !name.is_empty()).map(|_| (id, (major, minor, patch)))
+    })
 }
 
 /// Where the package of `extension` is kept in `folder` (`CachedExtensionVSIXs`): its store's folder, so that two

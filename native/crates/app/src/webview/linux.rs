@@ -48,6 +48,10 @@ mod pump;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
+    /// The single event pump, if it started waiting before the first webview or dialog requested GTK.
+    static GTK_READY: Cell<Option<oneshot::Sender<bool>>> = const { Cell::new(None) };
+    /// GPUI receives the physical events, so GTK may never see a touchpad of its own.
+    static TOUCHPAD: Option<gdk::Device> = touchpad_source();
     /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
     static VIEWS: RefCell<Vec<Weak<Offscreen>>> = const { RefCell::new(Vec::new()) };
     /// The style of the views' GTK popups for the workbench's theme (`set_popup_theme`), and the provider that holds it
@@ -61,7 +65,29 @@ thread_local! {
 
 /// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && init_gtk()))
+    init_gtk_once(|| std::thread::current().name() == Some("main") && init_gtk())
+}
+
+fn init_gtk_once(init: impl FnOnce() -> bool) -> bool {
+    SUPPORTED.with(|supported| {
+        *supported.get_or_init(|| {
+            let ready = init();
+            if let Some(pump) = GTK_READY.take() {
+                let _ = pump.send(ready);
+            }
+            ready
+        })
+    })
+}
+
+/// Wait without polling or starting GTK. The first request can precede the pump's first poll.
+async fn wait_for_gtk() -> bool {
+    if let Some(ready) = SUPPORTED.with(|supported| supported.get().copied()) {
+        return ready;
+    }
+    let (sender, receiver) = oneshot::channel();
+    GTK_READY.set(Some(sender));
+    receiver.await.unwrap_or(false)
 }
 
 /// `gtk::init` with the backends of `gdk_backends`, set before GTK opens a display.
@@ -253,20 +279,21 @@ pub fn pump_gtk(cx: &mut App) {
     // GTK's events run as soon as one of GLib's poll fds is ready, a GLib timeout is due, or GPUI hands
     // GTK something (`pump::nudge_pump`); at least every 50 ms, and every 8 ms while there is no doorbell.
     cx.spawn(async move |cx| {
+        if !wait_for_gtk().await {
+            return;
+        }
         let mut pump = pump::Pump::new(Duration::from_millis(8));
         loop {
-            if SUPPORTED.with(|supported| supported.get() == Some(&true)) {
-                let context = glib::MainContext::default();
-                let mut dispatched = false;
-                while context.iteration(false) {
-                    dispatched = true;
-                }
-                cx.update(upload_painted);
-                if clipboard::bridged() {
-                    cx.update(clipboard::sync);
-                }
-                pump.ran(&context, dispatched);
+            let context = glib::MainContext::default();
+            let mut dispatched = false;
+            while context.iteration(false) {
+                dispatched = true;
             }
+            cx.update(upload_painted);
+            if clipboard::bridged() {
+                cx.update(clipboard::sync);
+            }
+            pump.ran(&context, dispatched);
             pump.wait(cx.background_executor()).await;
         }
     })
@@ -573,6 +600,8 @@ impl Offscreen {
     /// The view gives the keyboard back first, as a hidden view always did.
     fn hide(self: &Rc<Self>) {
         self.release_keyboard();
+        // A hidden view hears no pinch, so it misses the start of the next one.
+        self.state.borrow_mut().pinch_scale = None;
         if self.window.is_visible() {
             self.window.hide();
             pump::nudge_pump();
@@ -741,7 +770,7 @@ impl Offscreen {
             move |event| {
                 let Some(y) = view.state.borrow_mut().pinch_wheel.take() else { return };
                 view.sync_control(event.modifiers);
-                view.send_scroll(event.position - origin, 0., y, gpui::Modifiers { control: true, ..event.modifiers });
+                view.send_scroll(event.position - origin, 0., y, None, gpui::Modifiers { control: true, ..event.modifiers });
             },
         );
         let (view, boxes) = (self.clone(), hitboxes);
@@ -751,8 +780,10 @@ impl Offscreen {
             }
             cx.stop_propagation();
             let (x, y) = gdk_scroll_delta(event.delta);
+            // GPUI supplies momentum itself for touchscreen pans. Only a touchpad needs WebKit to start it.
+            let touchpad = (event.source == gpui::ScrollSource::Pointer && event.delta.precise()).then_some(event.touch_phase);
             view.sync_control(event.modifiers);
-            view.send_scroll(event.position - origin, x, y, event.modifiers);
+            view.send_scroll(event.position - origin, x, y, touchpad, event.modifiers);
         });
     }
 
@@ -905,16 +936,26 @@ impl Offscreen {
         }
     }
 
-    fn send_scroll(&self, position: gpui::Point<Pixels>, delta_x: f64, delta_y: f64, modifiers: gpui::Modifiers) {
+    fn send_scroll(&self, position: gpui::Point<Pixels>, delta_x: f64, delta_y: f64, touchpad: Option<TouchPhase>, modifiers: gpui::Modifiers) {
         let Some(target) = self.web.window() else { return };
         let zoom = self.state.borrow().zoom;
         let (x, y) = (f64::from(f32::from(position.x)) * zoom, f64::from(f32::from(position.y)) * zoom);
-        // SAFETY: a new scroll event, filled through its union member; it owns the window reference.
+        // SAFETY: a new scroll event owns the window reference. GDK takes its own reference to the source device.
         unsafe {
             let event = gdk::ffi::gdk_event_new(gdk::ffi::GDK_SCROLL);
             let scroll = &mut (*event).scroll;
             (scroll.window, scroll.send_event, scroll.x, scroll.y, scroll.state) = (target.to_glib_full(), 1, x, y, gdk_state(modifiers));
             (scroll.direction, scroll.delta_x, scroll.delta_y) = (gdk::ffi::GDK_SCROLL_SMOOTH, delta_x, delta_y);
+            // WebKitGTK's webkitWebViewBaseScrollEvent needs both a precise source and the final
+            // zero-delta stop to let WebCore compute the glide from the recent scroll events.
+            if let Some(phase) = touchpad {
+                scroll.is_stop = u32::from(phase == TouchPhase::Ended);
+                TOUCHPAD.with(|source| {
+                    if let Some(device) = source {
+                        gdk::ffi::gdk_event_set_source_device(event, device.to_glib_none().0);
+                    }
+                });
+            }
             dispatch(event, false);
         }
     }
@@ -1397,6 +1438,9 @@ pub(super) struct Native {
     view: View,
     content: UserContentManager,
     proxy: gio::SocketService,
+    /// The view's context and the proxy's certificate, to trust the hosts of local resource roots set later.
+    context: WebContext,
+    certificate: gio::TlsCertificate,
 }
 
 impl Native {
@@ -1407,6 +1451,8 @@ impl Native {
         let address = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
+        let trusted = certificate.clone();
+        let hosts = resource_hosts(&resources.roots.borrow());
         let (proxy_token, proxy_auth) = proxy_credentials();
         let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port, proxy_auth });
         proxy.connect_incoming(move |_, connection, _| {
@@ -1466,9 +1512,16 @@ impl Native {
         });
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
-        load_with_http_rules(&web, &content, url);
+        trust_then_load(&hosts, |host| context.allow_tls_certificate_for_host(&trusted, host), || load_with_http_rules(&web, &content, url));
         pump::nudge_pump();
-        Native { view: Offscreen::new(web), content, proxy }
+        Native { view: Offscreen::new(web), content, proxy, context, certificate: trusted }
+    }
+
+    /// Trusts the hosts of `roots` before the page can load from them, as the constructor does for the first roots.
+    pub(super) fn trust_resource_roots(&self, roots: &[files::Resource]) {
+        for host in resource_hosts(roots) {
+            self.context.allow_tls_certificate_for_host(&self.certificate, &host);
+        }
     }
 
     pub(super) fn view(&self) -> View {
@@ -1524,6 +1577,24 @@ impl Native {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
         pump::nudge_pump();
     }
+}
+
+/// The hosts of a view's local resource roots, the only hosts it can load resources from: each is trusted before the
+/// first load and again when the roots change, because the trust a `CONNECT` asks for can reach the network process
+/// after the handshake (port/notes.md Webviews).
+fn resource_hosts(roots: &[files::Resource]) -> Vec<String> {
+    let mut hosts: Vec<String> = roots.iter().map(super::resource_host).collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
+}
+
+/// Runs `trust` for each host, then `load`: the trust travels to the network process ahead of the first load.
+fn trust_then_load(hosts: &[String], mut trust: impl FnMut(&str), load: impl FnOnce()) {
+    for host in hosts {
+        trust(host);
+    }
+    load();
 }
 
 /// Loads `url` in `view` once HTTP_LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
@@ -1822,6 +1893,25 @@ fn pinch_wheel_delta(scale: f32, delta: f32, height: i32) -> Option<f64> {
     (delta != 0. && ratio.is_finite() && ratio > 0.).then(|| -100. * ratio.ln() / page_pixels_per_unit)
 }
 
+/// As in GTK 3's gdkdevice-wayland.c `get_scroll_device`, give finger scrolling its own source.
+/// Only its input source matters to WebKit. The seat pointer still delivers the event in `dispatch`.
+fn touchpad_source() -> Option<gdk::Device> {
+    let display = gdk::Display::default()?;
+    let seat = display.default_seat()?;
+    let pointer = seat.pointer()?;
+    glib::Object::builder_with_type(ObjectExt::type_(&pointer))
+        .property("name", "RSCode Touchpad")
+        .property("type", gdk::DeviceType::Slave)
+        .property("input-source", gdk::InputSource::Touchpad)
+        .property("input-mode", gdk::InputMode::Screen)
+        .property("display", display)
+        .property("device-manager", pointer.device_manager())
+        .property("seat", seat)
+        .build()
+        .downcast()
+        .ok()
+}
+
 /// gpui_platform_linux's `SCROLL_LINES`: the lines GPUI's X11 and Wayland backends scroll per wheel notch.
 const GPUI_LINES_PER_NOTCH: f64 = 3.;
 
@@ -1839,12 +1929,35 @@ fn gdk_scroll_delta(delta: ScrollDelta) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, resource_hosts, trust_then_load, unpremultiply_bgra};
+
+    #[gpui::test]
+    fn the_pump_sets_no_timer_before_gtk_starts_or_when_it_fails(cx: &mut gpui::TestAppContext) {
+        cx.update(super::pump_gtk);
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer(), "GTK has not been requested");
+
+        assert!(!super::supported(), "test threads cannot start GTK");
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer(), "GTK is unavailable");
+    }
+
+    #[test]
+    fn the_pump_observes_gtk_starting_before_or_after_it_waits() {
+        use futures::FutureExt;
+
+        let mut waiting = std::pin::pin!(super::wait_for_gtk());
+        assert_eq!(waiting.as_mut().now_or_never(), None);
+        assert!(super::init_gtk_once(|| true));
+        assert_eq!(waiting.now_or_never(), Some(true));
+        assert_eq!(super::wait_for_gtk().now_or_never(), Some(true));
+    }
 
     /// A pinch reaches the page as Chromium's Ctrl+wheel: zooming in by 10% is a `deltaY` of -100 * ln 1.1, whatever the
     /// view's height, which WebKitGTK scales a GDK unit by (44 pixels in a view 300 high, 106 in one 1100 high).
@@ -1934,6 +2047,28 @@ mod tests {
         assert_eq!(read_image(&image, outside, &mut out), None);
     }
 
+    fn root(scheme: &str, authority: &str, path: &str) -> files::Resource {
+        files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() }
+    }
+
+    #[test]
+    fn a_view_trusts_the_hosts_of_its_local_resource_roots() {
+        let roots = [root("file", "", "/home/a/media"), root("file", "", "/home/a/out"), root("memfs", "my-host", "/")];
+        assert_eq!(resource_hosts(&roots), ["file+.vscode-resource.vscode-cdn.net", "memfs+my-002dhost.vscode-resource.vscode-cdn.net"]);
+        // A resource URL's host, as WebKit reads it from the page (`%2B` included), is one of them.
+        let requested = url::Url::parse("https://file%2B.vscode-resource.vscode-cdn.net/home/a/media/pre.js").expect("a resource URL");
+        assert!(resource_hosts(&roots).iter().any(|host| Some(host.as_str()) == requested.host_str()));
+        assert!(resource_hosts(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_view_trusts_local_resources_before_its_first_load() {
+        let hosts = resource_hosts(&[root("file", "", "/w"), root("memfs", "my-host", "/")]);
+        let steps = RefCell::new(Vec::new());
+        trust_then_load(&hosts, |host| steps.borrow_mut().push(format!("trust {host}")), || steps.borrow_mut().push("load".into()));
+        assert_eq!(steps.into_inner(), ["trust file+.vscode-resource.vscode-cdn.net", "trust memfs+my-002dhost.vscode-resource.vscode-cdn.net", "load"]);
+    }
+
     fn loopback(last: u8, port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last), port)
     }
@@ -2001,6 +2136,50 @@ mod tests {
             }
             assert!(css.lines().all(|line| !line.contains("border-radius") || line.contains("border-radius: 0;")), "{name}: a rounded rule in\n{css}");
         }
+    }
+
+    /// WebKit starts kinetic scrolling only when the last precise event is a stop.
+    #[gpui::test]
+    fn a_touchpad_scroll_reaches_webkit_with_its_source_and_stop(cx: &mut gpui::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use gpui::{Bounds, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, canvas, point, px, size, prelude::*};
+        use gtk::prelude::*;
+
+        if !in_gtk_child("a_touchpad_scroll_reaches_webkit_with_its_source_and_stop") {
+            return;
+        }
+        struct Page(super::View);
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let view = self.0.clone();
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+                canvas(move |_, window, cx| super::place(&view, window, bounds, cx), |_, _, _, _| {}).size_full()
+            }
+        }
+        let view = super::Offscreen::new(webkit2gtk::WebView::new());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let received = events.clone();
+        view.web.connect_scroll_event(move |_, event| {
+            let touchpad = event.source_device().is_some_and(|device| device.source() == gdk::InputSource::Touchpad);
+            received.borrow_mut().push((touchpad, event.is_scroll_stop_event(), event.delta()));
+            gtk::glib::Propagation::Stop
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Page(view));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let position = point(px(50.), px(50.));
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        let pixels = ScrollDelta::Pixels(point(px(-4.), px(-20.)));
+        let stop = ScrollDelta::Pixels(Default::default());
+        for (delta, touch_phase, source) in [
+            (pixels, TouchPhase::Moved, ScrollSource::Pointer),
+            (stop, TouchPhase::Ended, ScrollSource::Pointer),
+            (ScrollDelta::Lines(point(0., -3.)), TouchPhase::Moved, ScrollSource::Pointer),
+            (stop, TouchPhase::Ended, ScrollSource::Touch),
+        ] {
+            cx.simulate_event(ScrollEvent { position, delta, touch_phase, source, modifiers: Modifiers::none() });
+        }
+        assert_eq!(*events.borrow(), [(true, false, (0.1, 0.5)), (true, true, (0., 0.)), (false, false, (0., 1.)), (false, false, (0., 0.))]);
     }
 
     /// GTK lives on the one thread that initialized it, and a test of dialog/linux.rs initializes it in this binary too,

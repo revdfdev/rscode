@@ -614,3 +614,66 @@ fn the_appearance_menu_checks_secondary_side_bar_while_the_auxiliary_bar_shows(c
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar)));
     assert_eq!(checked(window_cx), Some(true));
 }
+
+/// A writable user settings folder of the test's own: `crate::default_settings` points at `/nonexistent/User`, so
+/// `update_setting` writes nowhere and the value never takes effect.
+fn isolated_settings(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("code-gpui-part-grid-{}-{}", std::process::id(), crate::test_name()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    });
+    dir
+}
+
+/// layoutService.ts `shouldShowCustomTitleBar`: with `window.customTitleBarVisibility` set to `windowed`, full
+/// screen hides the title bar, and the grid's middle section takes the height it leaves (rscode#1886).
+#[gpui::test]
+fn full_screen_with_a_windowed_title_bar_gives_its_height_to_the_grid(cx: &mut TestAppContext) {
+    let stores = stores();
+    let (workbench, window_cx) = open(None, &stores, cx);
+    let dir = isolated_settings(&workbench, window_cx);
+    workbench.update(window_cx, |workbench, _| workbench.update_setting("window.customTitleBarVisibility", serde_json::json!("windowed")));
+    assert_eq!(workbench.read_with(window_cx, |workbench, _| workbench.setting("window.customTitleBarVisibility")), serde_json::json!("windowed"));
+    assert!(workbench.update_in(window_cx, |workbench, window, _| workbench.shows_custom_title_bar(window)), "the title bar shows while windowed");
+    let middle_height = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().dimensions()[1]);
+    window_cx.run_until_parked();
+    let windowed = middle_height(window_cx);
+    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.toggleFullScreen", Vec::new(), window, cx)));
+    window_cx.run_until_parked();
+    assert!(!workbench.update_in(window_cx, |workbench, window, _| workbench.shows_custom_title_bar(window)), "full screen hides it");
+    assert_eq!(middle_height(window_cx), windowed + 35.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// window.ts `hasNativeMenu`: on Linux a `native` title bar with `window.customTitleBarVisibility` set to `never`
+/// shows no custom title bar, and the native menu bar's own row takes its height from the grid's middle section,
+/// so the status bar stays inside the window (rscode#1886).
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_native_menu_bar_takes_its_height_from_the_grid(cx: &mut TestAppContext) {
+    let stores = stores();
+    let (workbench, window_cx) = open(None, &stores, cx);
+    let dir = isolated_settings(&workbench, window_cx);
+    workbench.update(window_cx, |workbench, cx| {
+        workbench.native_title_bar = true;
+        workbench.update_setting("window.customTitleBarVisibility", serde_json::json!("never"));
+        workbench.update_setting("window.menuBarVisibility", serde_json::json!("visible"));
+        // `update_setting` does not notify, so ask for the frame that lays the grid out again.
+        cx.notify();
+    });
+    assert_eq!(workbench.read_with(window_cx, |workbench, _| workbench.setting("window.customTitleBarVisibility")), serde_json::json!("never"));
+    assert!(!workbench.update_in(window_cx, |workbench, window, _| workbench.shows_custom_title_bar(window)), "never hides the custom title bar");
+    let middle_height = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().dimensions()[1]);
+    window_cx.run_until_parked();
+    let with_menu_bar = middle_height(window_cx);
+    workbench.update(window_cx, |workbench, cx| {
+        workbench.update_setting("window.menuBarVisibility", serde_json::json!("hidden"));
+        cx.notify();
+    });
+    assert_eq!(workbench.read_with(window_cx, |workbench, _| workbench.setting("window.menuBarVisibility")), serde_json::json!("hidden"));
+    window_cx.run_until_parked();
+    assert_eq!(middle_height(window_cx), with_menu_bar + 24., "hiding the native menu bar gives its row to the grid");
+    std::fs::remove_dir_all(dir).unwrap();
+}

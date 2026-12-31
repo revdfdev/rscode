@@ -19,6 +19,7 @@ use super::extension_features::{self, ColumnWidths, FeatureData};
 use super::list_scroll::ListId;
 use super::opener::{OpenOptions, Target};
 use super::text_selection::TextSurface;
+use super::webview_panels::GpuiFocus;
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
 use crate::webview::{self, Webview};
@@ -61,6 +62,7 @@ pub struct ExtensionEditor {
     header_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the webview of the markdown tab shows the start of its content (`isScrolledToStart`).
     webview_at_start: bool,
+    gpui_focus: GpuiFocus,
 }
 
 /// The page's `ListId::Page`: its scrollbar and its wheel.
@@ -88,7 +90,7 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true, gpui_focus: GpuiFocus::default() });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -218,13 +220,15 @@ impl Workbench {
         self.webview_covered() || self.modal_group_open()
     }
 
-    /// Runs each render: the active extension editor's markdown has its webview, the others none.
+    /// Runs each render: the active extension editor's markdown has its webview, the others none, and the webview gives
+    /// the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
         let covered = self.extension_editor_webview_covered();
+        let focused = window.focused(cx);
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
@@ -236,30 +240,39 @@ impl Workbench {
                 editor.webview = None;
                 continue;
             }
-            let markdown = match editor.tab {
-                Tab::Details => &editor.readme,
-                Tab::Changelog => &editor.changelog,
-                Tab::Features => {
-                    editor.webview = None;
-                    continue;
-                }
-            };
-            let Some(Ok(text)) = markdown else { continue };
+            let focus_moved = editor.gpui_focus.moved(&focused);
             if let Some((_, webview)) = &editor.webview {
                 if covered {
                     webview.hide();
+                } else if focus_moved {
+                    webview.release_keyboard();
                 }
                 continue;
             }
+            let Some(content) = editor.markdown_content(&self.extensions_viewlet.installed, &self.languages, &self.theme, &styles, &tokens_css) else { continue };
             let id = format!("extension-editor-{}", editor.id.to_lowercase());
-            let sanitizer = if is_builtin(&self.extensions_viewlet.installed, &editor.id) { &BUILTIN_README_SANITIZER } else { &README_SANITIZER };
             let mut webview = Webview::new(window, &id, &webview_origin(&editor.id), "", pre.clone(), Vec::new(), events.clone());
             webview.send("styles", theme_styles.clone());
-            // allowScripts: WebKit runs no listener in a frame sandboxed without scripts, so the host page's link clicks
-            // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
-            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Readme title"), "Readme") } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Changelog title"), "Changelog") }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
+            webview.send("content", content);
             editor.webview = Some((editor.tab, webview));
             editor.webview_at_start = true;
+        }
+    }
+
+    /// extensionEditor.ts `onDidColorThemeChange`: the document embeds the theme's token colors.
+    pub(super) fn refresh_extension_markdown(&mut self) {
+        if !self.extension_editors.iter().any(|editor| editor.webview.is_some()) {
+            return;
+        }
+        let styles = self.extension_markdown_styles();
+        let tokens_css = self.tokens_css();
+        let theme_styles = self.webview_theme_styles();
+        for editor in self.extension_editors.iter_mut().filter(|editor| editor.webview.is_some()) {
+            let Some(content) = editor.markdown_content(&self.extensions_viewlet.installed, &self.languages, &self.theme, &styles, &tokens_css) else { continue };
+            if let Some((_, webview)) = &mut editor.webview {
+                webview.send("styles", theme_styles.clone());
+                webview.send("content", content);
+            }
         }
     }
 
@@ -589,13 +602,13 @@ impl Workbench {
                 entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#size"), "Size"), format_size(size), false));
             }
             if let Some(authors) = authors(extension) {
-                entries.push(("Authors".into(), authors, false));
+                entries.push((crate::nls::localize_args("rscode/workbench/extensions#authors", "Authors", &[]).into(), authors, false));
             }
             match self.stores.installed_store(local) {
                 exthost::stores::InstalledStore::None => {}
-                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store".into(), store.name.clone(), false)),
-                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store".into(), format!("{} (disabled)", store.name), false)),
-                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store".into(), "removed".into(), false)),
+                exthost::stores::InstalledStore::Enabled(store) => entries.push((crate::nls::localize_args("rscode/workbench/extensions#store", "Store", &[]).into(), store.name.clone(), false)),
+                exthost::stores::InstalledStore::Disabled(store) => entries.push((crate::nls::localize_args("rscode/workbench/extensions#store", "Store", &[]).into(), crate::nls::localize_args("rscode/workbench/extensions#storeDisabled", "{0} (disabled)", &[&store.name]), false)),
+                exthost::stores::InstalledStore::Removed(_) => entries.push((crate::nls::localize_args("rscode/workbench/extensions#store", "Store", &[]).into(), crate::nls::localize_args("rscode/workbench/extensions#storeRemoved", "removed", &[]), false)),
             }
             sections.push(rows(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Install Info"), "Installation"), entries));
         }
@@ -603,12 +616,12 @@ impl Workbench {
             let mut entries = Vec::new();
             if extension.local.is_none() {
                 if let Some(authors) = authors(extension) {
-                    entries.push(("Authors".into(), authors, false));
+                    entries.push((crate::nls::localize_args("rscode/workbench/extensions#authors", "Authors", &[]).into(), authors, false));
                 }
                 entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#id"), "Identifier"), gallery.id.clone(), true));
                 entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Version"), "Version"), gallery.version.clone(), true));
                 if let Some(store) = self.stores.get(&gallery.store) {
-                    entries.push(("Store".into(), store.name.clone(), false));
+                    entries.push((crate::nls::localize_args("rscode/workbench/extensions#store", "Store", &[]).into(), store.name.clone(), false));
                 }
             }
             if let Some(published) = super::extensions_view::iso_millis(&gallery.release_date) {
@@ -734,6 +747,21 @@ impl Workbench {
                 start.and_then(|start| source[start..].find('`').map(|end| source[start..start + end].to_owned())).unwrap_or_default()
             })
             .clone()
+    }
+}
+
+impl ExtensionEditor {
+    fn markdown_content(&self, installed: &[exthost::scan::ScannedExtension], languages: &crate::languages::Languages, theme: &crate::theme::Theme, styles: &str, tokens_css: &str) -> Option<Value> {
+        let text = match self.tab {
+            Tab::Details => &self.readme,
+            Tab::Changelog => &self.changelog,
+            Tab::Features => return None,
+        }.as_ref()?.as_ref().ok()?;
+        let sanitizer = if is_builtin(installed, &self.id) { &BUILTIN_README_SANITIZER } else { &README_SANITIZER };
+        let body = render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(languages, theme, code, lang));
+        // allowScripts: WebKit runs no listener in a frame sandboxed without scripts, so the host page's link clicks
+        // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
+        Some(json!({ "contents": render_body(styles, tokens_css, &body), "title": if self.tab == Tab::Details { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Readme title"), "Readme") } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Changelog title"), "Changelog") }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }))
     }
 }
 
@@ -919,7 +947,7 @@ fn not_available(extension: &Extension) -> Option<String> {
         (None, Some(local)) => exthost::zed_manifest::left_out_parts(&exthost::zed_manifest::provides(&local.description[exthost::zed_manifest::MANIFEST_KEY])),
         (None, None) => Vec::new(),
     };
-    (!parts.is_empty()).then(|| format!("Not available in RSCode: {}", parts.join(", ")))
+    (!parts.is_empty()).then(|| crate::nls::localize_args("rscode/workbench/extensions#notAvailable", "Not available in RSCode: {0}", &[&parts.join(", ")]))
 }
 
 #[cfg(test)]

@@ -182,12 +182,15 @@ fn the_exit_of_the_current_host_disposes_its_commands(cx: &mut TestAppContext) {
 /// start has the session that launched it attach to its inspector port on a new adapter.
 #[gpui::test]
 fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext) {
+    let root = crate::debug::session::CompoundRoot::default();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     workbench.update(vcx, |workbench, cx| {
-        workbench.debug.sessions.push(Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({})));
+        let mut session = Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({}));
+        session.compound_root = Some(root.clone());
+        workbench.debug.sessions.push(session);
         let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: Default::default() };
         workbench.extension_host_debug = host_debug;
         workbench.extension_host_started(cx);
@@ -201,6 +204,32 @@ fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext)
     assert_eq!(messages, [("$stopDASession", json!(7)), ("$startDASession", json!(handle))]);
     assert_ne!(handle, 7);
     assert_eq!((configuration["request"].clone(), configuration["port"].clone()), (json!("attach"), json!(9229)));
+    root.set(true);
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.attach_session("s", 9230, window, cx);
+        assert_eq!(workbench.debug.session("s").unwrap().handle, handle, "a stopped compound cannot reattach");
+    });
+}
+
+/// windowImpl.ts `reload`: a stopped compound cannot attach to release a host started with --inspect-brk.
+#[gpui::test]
+fn reloading_an_extension_host_after_stop_all_does_not_wait_for_a_debugger(cx: &mut TestAppContext) {
+    let (owner, _) = empty_window(cx);
+    let mut session = Session::new("s".into(), 1, json!({ "type": "extensionHost" }), json!({}), None, json!({}));
+    let root = crate::debug::session::CompoundRoot::default();
+    session.compound_root = Some(root.clone());
+    owner.update(cx, |owner, _| owner.debug.inactive_sessions.push(session));
+    let development = ExtensionDevelopment { extension_path: "/tmp/ext".into(), tests_path: None };
+    let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: vec![("A".into(), "1".into())] };
+    cx.update(|cx| {
+        open_request_window(crate::WindowRequest { development: Some(development), host_debug: host_debug.clone(), ..Default::default() }, cx);
+        super::attach_extension_host_session(&host_debug, cx);
+        root.set(true); // Stop after startup but before the deferred inspector handoff.
+        cx.defer(move |cx| owner.update(cx, |owner, _| owner.debug.inactive_sessions.clear()));
+    });
+    cx.run_until_parked();
+    let hosts: Vec<_> = workbenches(cx).into_iter().filter_map(|handle| handle.read_with(cx, |workbench, _| workbench.extension_development.then(|| workbench.extension_host_debug.clone())).unwrap()).collect();
+    assert_eq!(hosts, [ExtensionHostDebug { env: host_debug.env, ..Default::default() }]);
 }
 
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.

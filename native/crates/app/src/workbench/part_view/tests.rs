@@ -167,6 +167,104 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The pointer moving over an editor's text, with no button or modifier held and before the hover delay ends, draws no
+/// part and leaves the workbench unnotified: upstream's mouse move over `.view-lines` changes nothing on screen
+/// (rscode#1225).
+#[gpui::test]
+fn a_mouse_move_over_the_editor_text_draws_nothing(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("mouse-move", cx);
+    cx.update(|window, _| window.activate_window());
+    let file = dir.join("long.txt");
+    std::fs::write(&file, "line\n".repeat(500)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    cx.run_until_parked();
+    let notified = Rc::new(Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let position = point(viewport.width * 0.7, viewport.height * 0.5);
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    cx.run_until_parked();
+
+    let counts = |cx: &mut VisualTestContext| {
+        let parts = [CachedPart::Grid(Part::Editor), CachedPart::Grid(Part::SideBar), CachedPart::Grid(Part::ActivityBar), CachedPart::TitleBar, CachedPart::StatusBar];
+        (parts.map(|part| view_renders(&workbench, part, cx)), notified.get())
+    };
+    let before = counts(cx);
+    for step in 1..=10 {
+        cx.simulate_mouse_move(position + point(px(step as f32 * 3.), px(0.)), None, Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+    }
+    assert_eq!(counts(cx), before, "(editor, side bar, activity bar, title bar, status bar renders), notifications along a line");
+    // Down over ten lines: the hovered line changes, which only the editor's rows read.
+    for step in 1..=10 {
+        cx.simulate_mouse_move(position + point(px(30.), px(step as f32 * 20.)), None, Modifiers::none());
+        cx.run_until_parked();
+        draw(cx);
+    }
+    let (renders, notifications) = counts(cx);
+    assert_eq!((renders[1..].to_vec(), notifications), (before.0[1..].to_vec(), before.1), "(side bar, activity bar, title bar, status bar renders), notifications across lines");
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// paneview.css `.pane:hover`: the pointer over the Explorer list's scrollbar keeps the pane hovered, though the track
+/// blocks the mouse for the pane under it, so the header actions stay.
+#[gpui::test]
+fn the_pointer_over_a_panes_scrollbar_keeps_the_pane_hovered(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::{FILE_VIEW, PaneContainer};
+    let (dir, workbench, cx) = explorer("pane-scrollbar", cx);
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
+    let hovered = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.pane_hovered(PaneContainer::Explorer, FILE_VIEW));
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(hovered(cx), "over the list");
+    cx.simulate_mouse_move(point(bounds.right() - px(4.), bounds.center().y), None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(hovered(cx), "over the list's scrollbar");
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `.pane:hover` follows a layout change under a still pointer: collapsing the Explorer's file view moves the next pane
+/// under the pointer, and the hover goes to it without a pointer move.
+#[gpui::test]
+fn a_pane_moving_under_a_still_pointer_takes_the_hover(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::{FILE_VIEW, PaneContainer};
+    let (dir, workbench, cx) = explorer("pane-layout", cx);
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
+    let hovered = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let ids = workbench.panes(PaneContainer::Explorer).view.as_ref().map(|view| view.ids().to_vec()).unwrap_or_default();
+            ids.into_iter().find(|id| workbench.pane_hovered(PaneContainer::Explorer, id))
+        })
+    };
+    cx.simulate_mouse_move(point(bounds.left() + px(40.), bounds.top() + px(6.)), None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(hovered(cx), Some(FILE_VIEW));
+    let next = workbench.update(cx, |workbench, cx| {
+        let ids = workbench.panes(PaneContainer::Explorer).view.as_ref().unwrap().ids().to_vec();
+        let index = ids.iter().position(|id| *id == FILE_VIEW).unwrap();
+        workbench.set_pane_expanded(PaneContainer::Explorer, index, false, cx);
+        ids[index + 1]
+    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        draw(cx);
+    }
+    assert_eq!(hovered(cx), Some(next), "the pane under the pointer after the collapse");
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A scroll of the main part's editor draws the editor part again and leaves the side bar and the workbench alone.
 #[gpui::test]
 fn an_editor_scroll_draws_the_editor_part_alone(cx: &mut TestAppContext) {
@@ -298,6 +396,47 @@ fn a_cursor_glides_after_the_moves_its_smooth_caret_animation_names(cx: &mut Tes
     draw(cx);
     run("cursorEnd", Vec::new(), cx);
     assert!(!gliding(cx), "reduced motion moves the cursor at once");
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// viewCursor.ts `_prepareRender`: `editor.cursorStyle` underline draws a 2px bar one char wide at the line's bottom,
+/// not the 2px line between the chars (rscode#1635).
+#[gpui::test]
+fn an_underline_cursor_style_draws_a_bar_under_the_char(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("underline-cursor", cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "text\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    // The rows report the cursor's box to the glide overlay, which is on only with the smooth caret animation.
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.reduceMotion", serde_json::json!("off")));
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.cursorSmoothCaretAnimation", serde_json::json!("on")));
+    let placed = |style: &str, cx: &mut VisualTestContext| {
+        // A settings file's change redraws the editor; `update_setting` alone does not.
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("editor.cursorStyle", serde_json::json!(style));
+            workbench.notify_editor_view(cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let cursor = workbench.read_with(cx, |workbench, _| workbench.cursor_glide.borrow().placed_box(0).expect("drawn"));
+        (cursor.bounds, cursor.outline)
+    };
+    let (line, _) = placed("line", cx);
+    assert_eq!(line.size.width, px(2.));
+    let (underline, _) = placed("underline", cx);
+    assert_eq!(underline.size.height, px(2.), "{underline:?}");
+    assert_eq!(underline.origin, point(line.origin.x, line.origin.y + line.size.height - px(2.)), "at the line's bottom");
+    assert!(underline.size.width > px(2.), "one char wide: {underline:?}");
+    let (thin, _) = placed("underline-thin", cx);
+    assert_eq!((thin.size.height, thin.bottom()), (px(1.), line.bottom()));
+    let (outline, is_outline) = placed("block-outline", cx);
+    assert_eq!((outline.size, is_outline), (gpui::size(underline.size.width, line.size.height), true));
+    let (line_thin, _) = placed("line-thin", cx);
+    assert_eq!(line_thin.size, gpui::size(px(1.), line.size.height));
     // Windows cannot remove a folder while the live workbench holds a file in it.
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -138,7 +138,7 @@ impl Workbench {
             icon: "warning",
             message: title(&publishers),
             detail: extensions.iter().find(|extension| extension.store_kind == exthost::stores::StoreKind::Static).map(|extension| {
-                format!("Registry '{}' signed the catalog. Review the publishers separately.", extension.store)
+                crate::nls::localize_args("rscode/workbench/extensions#signedCatalog", "Registry '{0}' signed the catalog. Review the publishers separately.", &[&extension.store])
             }),
             details: details(&untrusted, &others, &publishers),
             inputs: Vec::new(),
@@ -296,7 +296,7 @@ fn publisher_link(publisher: &Publisher) -> String {
 /// The publisher's link, followed by where its name is registered when its trust key has an authority.
 fn registered_publisher(publisher: &Publisher) -> String {
     match exthost::stores::split_trust_key(&publisher.key).0 {
-        Some(authority) => format!("{} on {}", publisher_link(publisher), escape_label(authority)),
+        Some(authority) => crate::nls::localize_args("rscode/workbench/extensions#publisherOnRegistry", "{0} on {1}", &[&publisher_link(publisher), &escape_label(authority)]),
         None => publisher_link(publisher),
     }
 }

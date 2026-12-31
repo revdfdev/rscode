@@ -105,7 +105,7 @@ impl Workbench {
             }
         }
         let options = json!({ "enableScripts": true, "localResourceRoots": roots });
-        let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, IMAGE_CAROUSEL_EDITOR_ID, "Images Preview".into(), &Value::Null, options, false, None);
+        let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, IMAGE_CAROUSEL_EDITOR_ID, crate::nls::localize_key(Some("vs/workbench/contrib/imageCarousel/browser/imageCarousel.contribution#imageCarousel.explorerTitle"), "Images Preview").into(), &Value::Null, options, false, None);
         panel.html = carousel_page(&self.app_root, &images, start_index);
         panel.carousel = Some(images);
         self.webview_panels.panels.push(panel);
@@ -131,13 +131,13 @@ impl Workbench {
         let Some(source) = self.webview_panel_mut(handle).and_then(|panel| panel.carousel.as_ref()?.get(message["index"].as_u64()? as usize).cloned()) else { return };
         let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let default_path = self.default_file_path().join(&name);
-        let dialog = FileDialog { title: Some("Download".into()), default_path: Some(default_path), ..Default::default() };
+        let dialog = FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/browser/download#downloadFile.title"), "Download").into()), default_path: Some(default_path), ..Default::default() };
         let picked = self.show_save_dialog(dialog, cx);
         cx.spawn(async move |workbench, cx| {
             let Some(target) = picked.await.ok().flatten() else { return };
             if let Err(error) = std::fs::copy(&source, &target) {
                 let _ = workbench.update(cx, |workbench, cx| {
-                    workbench.notify_error(format!("Failed to download {name}: {error}"));
+                    workbench.notify_error(crate::nls::localize_args("vs/workbench/contrib/imageCarousel/browser/imageCarouselEditor#imageCarousel.downloadError", "Failed to download {0}: {1}", &[&name, &error.to_string()]));
                     cx.notify();
                 });
             }

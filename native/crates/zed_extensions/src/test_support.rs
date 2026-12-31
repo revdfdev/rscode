@@ -19,6 +19,8 @@ pub fn fixture(name: &str) -> PathBuf {
             .arg(root.join("port/tools/build/build-zed-fixtures"))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("RUSTFLAGS")
+            // Windows looks in System32, whose bash is WSL's, before the parent's PATH, but after a PATH set here.
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
             .stdout(std::process::Stdio::null())
             .status()
             .expect("running port/tools/build/build-zed-fixtures");

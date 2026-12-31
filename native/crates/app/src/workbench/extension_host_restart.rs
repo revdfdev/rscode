@@ -158,6 +158,8 @@ impl Workbench {
         self.refresh_scm_status_entries();
         self.update_scm_graph(cx);
         self.dispose_webview_views();
+        // MainThreadCustomEditors: the custom editor providers, which the next host registers again.
+        self.dispose_custom_editor_providers(cx);
         self.urls.handlers.clear();
         self.urls.openers.clear();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.

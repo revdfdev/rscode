@@ -51,6 +51,8 @@ pub enum ListId {
     CommentThread { controller: u64, thread: u64 },
     /// The marker navigation widget's message (gotoErrorWidget.ts `MessageWidget._scrollable`).
     MarkerMessage,
+    /// menu.ts keeps a separate DomScrollableElement per submenu.
+    ContextMenu(usize),
     /// The parameter hints widget's signature and docs (parameterHintsWidget.ts `DomScrollableElement`).
     ParameterHints,
     /// The quick input's list (quickInputList.ts).
@@ -146,6 +148,15 @@ pub struct ListScrolls {
     handles: RefCell<HashMap<&'static str, ScrollHandle>>,
 }
 
+impl super::context_menu::ContextMenu {
+    pub(super) fn truncate_levels(&mut self, keep: usize, scrolls: &mut ListScrolls) {
+        for level in keep..self.levels.len() {
+            scrolls.lists.remove(&ListId::ContextMenu(level));
+        }
+        self.levels.truncate(keep);
+    }
+}
+
 impl Workbench {
     pub(super) fn list_scroller(&self, list: ListId) -> ListScroller {
         match list {
@@ -160,6 +171,7 @@ impl Workbench {
             }
             ListId::Notebook(tab) => self.notebook_list_scroller(tab),
             ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
+            ListId::ContextMenu(level) => ListScroller::Div(self.context_menu.as_ref().and_then(|menu| menu.levels.get(level)).map(|open| open.scroll.clone()).unwrap_or_default()),
             ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
             ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
@@ -224,11 +236,11 @@ impl Workbench {
         self.list_scrolls.handles.borrow_mut().entry(id).or_default().clone()
     }
 
-    /// The part of list `id`'s content to build rows for, listView.ts `render`'s range: the window's height bounds the
+    /// The part of list `id`'s content to build rows for, listView.ts `render`'s range: `height` bounds the
     /// view, and 110px (five 22px rows) above it make up for content above the rows in the same scrollable (the SCM input).
-    pub(super) fn list_view_range(&self, id: &'static str, window: &Window) -> std::ops::Range<f32> {
+    pub(super) fn list_view_range(&self, id: &'static str, height: f32) -> std::ops::Range<f32> {
         let scroll_top = -f32::from(self.scrollable_handle(id).offset().y);
-        scroll_top - 110.0..scroll_top + f32::from(window.viewport_size().height)
+        scroll_top - 110.0..scroll_top + height
     }
 
     /// `Scrollable.validateScrollPosition`: clamped to the content. Returns whether it moved.
@@ -282,7 +294,7 @@ impl Workbench {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
             // The pages and the multi diff list lay their content out to their width and scroll it only down.
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
@@ -296,6 +308,7 @@ impl Workbench {
             // multiEditorTabsControl.ts `createTabsScrollbar`: `vertical: Hidden`, `getTabsScrollbarSizing` 3 or 10.
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
             ListId::MarkerMessage => (6., 6.),
+            ListId::ContextMenu(_) => (7., 0.),
             _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
         }
     }
@@ -311,6 +324,12 @@ impl Workbench {
     }
 
     fn list_scrolled(&mut self, list: ListId, cx: &mut Context<Self>) {
+        if let ListId::ContextMenu(level) = list
+            && let Some(menu) = self.context_menu.as_mut()
+        {
+            menu.submenu_timer = None;
+            menu.truncate_levels(level + 1, &mut self.list_scrolls);
+        }
         // Chromium's mouse move after a scroll leaves the row the content took from under the pointer; GPUI sends none.
         // A hover's own contents take no target from under it.
         if list != ListId::Scrollable(super::hover::HOVER_CONTENTS) {
@@ -361,7 +380,7 @@ impl Workbench {
             return;
         }
         let tabs = matches!(list, ListId::EditorTabs { .. });
-        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_));
+        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::MultiDiff(_));
         let number = |key: &str, default: f64| self.setting(key).as_f64().unwrap_or(default) as f32;
         // The ScrollableElements of the tabs, editor widgets, pages and multi diff list keep their default sensitivities
         // and scroll without animation.
@@ -501,6 +520,9 @@ impl Workbench {
             Some("hidden") => (opacity, shown) = (0., false),
             _ => {}
         }
+        if matches!(list, ListId::ContextMenu(_)) {
+            (opacity, shown) = (1., true);
+        }
         let faded = |key: &str| {
             let color = self.color(key);
             Rgba { a: color.a * opacity, ..color }
@@ -525,12 +547,15 @@ impl Workbench {
                         tracks.push((window.insert_hitbox(track, HitboxBehavior::BlockMouse), track, axis, bar));
                     }
                 }
+                // Over the tracks, blocking nothing: a slider's hover is read from its hitbox, so the view draws again
+                // when that hover changes and not on every pointer move.
+                let sliders: Vec<Hitbox> = tracks.iter().map(|(_, track, axis, bar)| window.insert_hitbox(slider_bounds(*track, *axis, bar), HitboxBehavior::Normal)).collect();
                 // Above the tracks: the edge's probe of a vertical track at the window's right card margin.
                 let edge = vertical_bar.map(|bar| (Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))), bar));
                 let edge = edge.filter(|(track, _)| super::edge_scrollbar::at_window_edge(*track, window)).map(|(track, bar)| (track, window.insert_hitbox(track, HitboxBehavior::Normal), bar));
-                (list_hitbox, tracks, edge)
+                (list_hitbox, tracks, edge, sliders)
             },
-            move |_, (list_hitbox, tracks, edge), window, cx| {
+            move |_, (list_hitbox, tracks, edge, slider_hitboxes), window, cx| {
                 // The bars are laid out from the list's bounds of the frame before, and a list may prepaint after this
                 // layer: one measured differently draws again.
                 if scroller.bounds() != bounds || scroller.max_position() != max {
@@ -542,18 +567,15 @@ impl Workbench {
                     workbench.note_edge_track(super::edge_scrollbar::EdgeTarget::List(list), edge);
                 });
                 let mut sliders = Vec::new();
-                for (hitbox, track, axis, bar) in &tracks {
+                for ((hitbox, track, axis, bar), slider_hitbox) in tracks.iter().zip(&slider_hitboxes) {
                     // multieditortabscontrol.css: the tabs' scrollbar is `cursor: default` in the pointer strip.
                     if tabs {
                         window.set_cursor_style(gpui::CursorStyle::Arrow, hitbox);
                     }
-                    let slider = match axis {
-                        Axis::Vertical => Bounds::new(track.origin + point(px(0.), px(bar.slider_position)), size(track.size.width, px(bar.slider_size))),
-                        Axis::Horizontal => Bounds::new(track.origin + point(px(bar.slider_position), px(0.)), size(px(bar.slider_size), track.size.height)),
-                    };
+                    let slider = slider_bounds(*track, *axis, bar);
                     let color = match drag {
                         Some(drag) if drag.axis == *axis => colors[2],
-                        _ if slider.contains(&window.mouse_position()) => colors[1],
+                        _ if slider_hitbox.is_hovered(window) => colors[1],
                         _ => colors[0],
                     };
                     // tabs.css: the tabs' slider is `cornerRadius-circle`; roundedCorners.css rounds the others 4px.
@@ -580,7 +602,7 @@ impl Workbench {
                         workbench_wheel.update(cx, |workbench, cx| workbench.list_wheel(list, event, window, cx));
                     }
                 });
-                let hovered_slider = move |window: &Window| sliders.iter().any(|slider| slider.contains(&window.mouse_position()));
+                let hovered_slider = move |window: &Window| slider_hitboxes.iter().any(|hitbox| hitbox.is_hovered(window));
                 let painted_hover = hovered_slider(window);
                 // The view this paints in draws the slider's hover again, not the whole window.
                 let painted_in = window.current_view();
@@ -703,4 +725,10 @@ fn with_axis(position: Point<f32>, axis: Axis, value: f32) -> Point<f32> {
     }
 }
 
-
+/// A slider's box on its track.
+fn slider_bounds(track: Bounds<Pixels>, axis: Axis, bar: &Scrollbar) -> Bounds<Pixels> {
+    match axis {
+        Axis::Vertical => Bounds::new(track.origin + point(px(0.), px(bar.slider_position)), size(track.size.width, px(bar.slider_size))),
+        Axis::Horizontal => Bounds::new(track.origin + point(px(bar.slider_position), px(0.)), size(px(bar.slider_size), track.size.height)),
+    }
+}

@@ -454,7 +454,7 @@ impl Workbench {
             });
         }
         for (command, recursive) in [("_executeHoverProvider", false), ("_executeHoverProvider_recursive", true)] {
-            self.commands.register(command, move |workbench, args, _, cx| workbench.execute_hover_provider(&args, recursive, cx));
+            self.register_model_command(command, move |workbench, args, cx| workbench.execute_hover_provider(&args, recursive, cx));
         }
         self.commands.register("editor.action.hideHover", |workbench, _, _, cx| {
             workbench.hide_content_hover(cx);
@@ -863,7 +863,7 @@ impl Workbench {
             // hoverColorPickerParticipant.ts `computeAsync`: the color decoration at the anchor.
             let position = Position::new(anchor.line, anchor.start);
             if self.color_hover_allowed(editor, source)
-                && let Some(data) = self.color_data_at(editor, position).cloned()
+                && let Some(data) = self.color_data_at(editor, position)
             {
                 color_hover = Some((data.start, data.end, self.create_color_hover(editor, &data, cx)));
             }

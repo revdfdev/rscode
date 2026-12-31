@@ -1886,16 +1886,26 @@ impl X11Client {
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
         let mut state = self.0.borrow_mut();
-        state
-            .clipboard
-            .set_text(
+        let selection = clipboard::ClipboardKind::Clipboard;
+        let wait = clipboard::WaitConfig::None;
+        match item.entries() {
+            [gpui::ClipboardEntry::Image(image)] => {
+                state.clipboard.set_image(image.clone(), selection, wait)
+            }
+            _ => state.clipboard.set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
-                clipboard::ClipboardKind::Clipboard,
-                clipboard::WaitConfig::None,
-            )
-            .context("X11: Failed to write to clipboard (clipboard)")
-            .log_with_level(log::Level::Debug);
+                selection,
+                wait,
+            ),
+        }
+        .context("X11: Failed to write to clipboard (clipboard)")
+        .log_with_level(log::Level::Debug);
         state.clipboard_item.replace(item);
+    }
+
+    /// The X11 clipboard serves selection requests on a thread of its own, and GTK on X11 needs no mirror.
+    pub(crate) fn mirror_clipboard(&self, _item: gpui::ClipboardItem) -> Option<String> {
+        None
     }
 
     pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
@@ -3076,6 +3086,17 @@ mod tests {
         }
 
         panic!("test keymap should support a non-locked secondary layout");
+    }
+
+    #[test]
+    fn dead_acute_does_not_type_the_us_bracket() {
+        let keymap = test_keymap("br");
+        let keycode = keymap.key_by_name("AD11").unwrap();
+        let state = xkbc::State::new(&keymap);
+        for modifiers in [gpui::Modifiers::default(), gpui::Modifiers::control()] {
+            let key = keystroke_from_xkb(&state, modifiers, keycode);
+            assert_eq!((key.key.as_str(), key.key_char), ("dead_acute", None));
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     std::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
         let extension = stores.installable_extension(id, None, false, None).unwrap();
-        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
+        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), exthost::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -444,4 +444,49 @@ fn a_zed_package_s_contributions_come_and_go_with_it(cx: &mut TestAppContext) {
         assert!(!workbench.languages.is_registered("toml"));
         assert!(!workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id));
     });
+}
+
+/// The reasons only the port has: a store that is off, removed, missing or changed.
+#[test]
+fn a_store_that_cannot_install_is_named_in_the_display_language() {
+    use exthost::stores::vscode::InstallError;
+    let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
+    let (id, store) = ("a.b".to_owned(), "Meins".to_owned());
+    for (error, message) in [
+        (InstallError::StoreDisabled(id.clone(), store.clone()), "Die Erweiterung „a.b“ kann nicht installiert werden, weil ihr Store „Meins“ deaktiviert ist."),
+        (InstallError::StoreRemoved(id.clone(), store), "Die Erweiterung „a.b“ kann nicht installiert werden, weil ihr Store „Meins“ entfernt wurde."),
+        (InstallError::NoStore(id.clone()), "Die Erweiterung „a.b“ kann nicht installiert werden, weil kein Erweiterungsstore aktiviert ist. Aktivieren Sie einen unter „Erweiterungen: Stores verwalten...“"),
+        (InstallError::SourceChanged(id.clone()), "Die Quelle von „a.b“ hat sich geändert oder wurde deaktiviert."),
+    ] {
+        assert_eq!(super::install_error(&error.into()), message);
+    }
+    // The error itself stays English, for a caller without the pack.
+    assert_eq!(InstallError::NotFound(id, None).to_string(), "The extension 'a.b' cannot be installed because it was not found.");
+}
+
+/// `installExtensions` runs its tasks together, and the dependencies and pack members still install in their order.
+#[test]
+fn a_pack_downloads_together_into_jobs_in_its_order() {
+    let ids = ["a.one", "a.two", "a.three", "a.four", "a.five", "a.six"];
+    let stores = exthost::stores::test_support::product_gallery(&serve_gallery(ids.iter().map(|id| (id.to_string(), gallery_entry(id, &[], &[]))).collect()), &crate::VERSION);
+    let downloads = std::env::temp_dir().join(format!("code-download-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&downloads);
+    let packages: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let extension = stores.installable_extension(id, None, false, None).unwrap();
+            std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), exthost::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
+            (extension, exthost::stores::Operation::Install)
+        })
+        .collect();
+    let jobs = super::download_all(&stores, packages, &downloads, false).unwrap();
+    let installed: Vec<&str> = jobs
+        .iter()
+        .map(|job| match job {
+            Job::InstallGallery(_, extension) => extension.id.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(installed, ids);
+    std::fs::remove_dir_all(&downloads).unwrap();
 }

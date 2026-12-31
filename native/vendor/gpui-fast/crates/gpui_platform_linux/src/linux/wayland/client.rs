@@ -406,6 +406,7 @@ pub(crate) struct WaylandClientState {
     vertical_modifier: f32,
     horizontal_modifier: f32,
     scroll_event_received: bool,
+    axis_stop_received: bool,
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
@@ -1126,6 +1127,7 @@ impl WaylandConnection {
             },
             capslock: Capslock { on: false },
             scroll_event_received: false,
+            axis_stop_received: false,
             axis_source: AxisSource::Wheel,
             mouse_location: None,
             continuous_scroll_delta: None,
@@ -1474,6 +1476,10 @@ impl WaylandConnection {
         self.own_clipboard(Some(item), Vec::new());
     }
 
+    pub(crate) fn mirror_clipboard(&self, item: gpui::ClipboardItem) -> Option<String> {
+        Some(self.0.borrow_mut().clipboard.mirror(item))
+    }
+
     pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         let contents = match beside_text {
             true => self.0.borrow().clipboard.contents().cloned(),
@@ -1495,8 +1501,7 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            let has_text = item.is_some();
-            state.clipboard.set(item, formats);
+            let has_text = state.clipboard.set(item, formats);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
@@ -2444,6 +2449,25 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
     })
 }
 
+// A Wayland frame can stop both axes, or stop one while the other still moves.
+// Like GTK's flush_scroll_event, send one end only on a frame without motion.
+fn scroll_frame(
+    continuous: Option<Point<Pixels>>,
+    discrete: Option<Point<f32>>,
+    source: AxisSource,
+    axis_stop: bool,
+) -> Option<(ScrollDelta, TouchPhase)> {
+    let finger_stop = axis_stop && source == AxisSource::Finger;
+    match (continuous, discrete) {
+        (Some(delta), _) if !finger_stop || delta != Point::default() => {
+            Some((ScrollDelta::Pixels(delta), TouchPhase::Moved))
+        }
+        (_, Some(lines)) => Some((ScrollDelta::Lines(lines), TouchPhase::Moved)),
+        _ if finger_stop => Some((ScrollDelta::Pixels(Point::default()), TouchPhase::Ended)),
+        _ => None,
+    }
+}
+
 impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2507,6 +2531,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.axis_stop_received = false;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -2770,31 +2795,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => unreachable!(),
                 }
             }
+            wl_pointer::Event::AxisStop { .. } => {
+                state.axis_stop_received = true;
+            }
             wl_pointer::Event::Frame => {
-                if state.scroll_event_received {
+                if state.scroll_event_received || state.axis_stop_received {
                     state.scroll_event_received = false;
-                    let continuous = state.continuous_scroll_delta.take();
-                    let discrete = state.discrete_scroll_delta.take();
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::Scroll(ScrollEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: ScrollSource::Pointer,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
-                    } else if let Some(discrete) = discrete
+                    let scroll = scroll_frame(
+                        state.continuous_scroll_delta.take(),
+                        state.discrete_scroll_delta.take(),
+                        state.axis_source,
+                        std::mem::take(&mut state.axis_stop_received),
+                    );
+                    if let Some((delta, touch_phase)) = scroll
                         && let Some(window) = state.mouse_focused_window.clone()
+                        && let Some(position) = state.mouse_location
                     {
                         let input = PlatformInput::Scroll(ScrollEvent {
-                            position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
+                            position,
+                            delta,
                             modifiers: state.modifiers,
-                            touch_phase: TouchPhase::Moved,
+                            touch_phase,
                             source: ScrollSource::Pointer,
                         });
                         drop(state);
@@ -3287,6 +3308,22 @@ mod tests {
     use std::{cell::Cell, fs::OpenOptions, io::Write as _};
 
     use super::*;
+
+    #[test]
+    fn only_a_stationary_finger_stop_ends_a_scroll() {
+        let movement = point(px(0.), px(-6.));
+        let wheel = point(0., -3.);
+        for delta in [None, Some(Point::default())] {
+            let frame = scroll_frame(delta, None, AxisSource::Finger, true);
+            assert!(matches!(frame, Some((ScrollDelta::Pixels(d), TouchPhase::Ended)) if d == Point::default()));
+        }
+        assert!(scroll_frame(None, None, AxisSource::Finger, false).is_none());
+        assert!(scroll_frame(None, None, AxisSource::Continuous, true).is_none());
+        let diagonal = scroll_frame(Some(movement), None, AxisSource::Finger, true);
+        assert!(matches!(diagonal, Some((ScrollDelta::Pixels(d), TouchPhase::Moved)) if d == movement));
+        let notch = scroll_frame(None, Some(wheel), AxisSource::Wheel, false);
+        assert!(matches!(notch, Some((ScrollDelta::Lines(d), TouchPhase::Moved)) if d == wheel));
+    }
 
     #[test]
     fn ascii_ranges_map_one_to_one() {

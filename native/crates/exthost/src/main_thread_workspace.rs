@@ -71,8 +71,7 @@ impl MainThreadWorkspace {
 
     /// The methods this module answers; other MainThreadWorkspace calls keep their default reply.
     pub fn serves(method: &str) -> bool {
-        matches!(method, "$startFileSearch" | "$startTextSearch" | "$checkExists")
-            || is_trust_request(method)
+        matches!(method, "$startFileSearch" | "$startTextSearch" | "$checkExists" | "$requestResourceTrust")
     }
 
     /// Starts request `req`; its reply comes later from `take_outgoing`.
@@ -81,7 +80,8 @@ impl MainThreadWorkspace {
             Some(Arg::Json(value)) => value.clone(),
             _ => Value::Null,
         };
-        if is_trust_request(method) {
+        // The port has no dialog for a resource's trust: git's openRepository registers no repository without a yes.
+        if method == "$requestResourceTrust" {
             let _ = self.sender.send((req, Outgoing::Reply(Message::ReplyOk { req, value: Reply::Json(json!(true)) })));
             return;
         }
@@ -114,7 +114,7 @@ impl MainThreadWorkspace {
         let query = search::query::text_query(&json(0), &self.search_folders(&json(1)), &json(2), &|folder, key| self.setting(folder, key));
         let request_id = json(3);
         std::thread::spawn(move || {
-            let result = search::text_search::search(&query, &rg, &cancellation, &mut |path, results| {
+            let result = search::text_search::search(&query, &rg, &cancellation, None, &mut |path, results| {
                 let file_match = json!({ "resource": file_uri(path), "results": results });
                 let _ = sender.send((req, Outgoing::TextSearchResult(vec![file_match, request_id.clone()])));
             });
@@ -167,17 +167,17 @@ fn reply(req: u32, cancellation: &Cancellation, result: Result<Value, String>) -
     }
 }
 
-/// The port has no workspace trust: workspaceTrust.ts with `security.workspace.trust.enabled` off answers every
-/// trust request with true (git's openRepository registers no repository without it).
-fn is_trust_request(method: &str) -> bool {
-    matches!(method, "$requestResourceTrust" | "$requestWorkspaceTrust" | "$isResourceTrusted")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use config::registry::Registry;
     use config::uri::Uri;
+
+    #[test]
+    fn the_window_answers_what_it_trusts() {
+        assert!(!MainThreadWorkspace::serves("$isResourceTrusted"));
+        assert!(!MainThreadWorkspace::serves("$requestWorkspaceTrust"));
+    }
 
     #[test]
     fn only_file_folders_are_searched() {

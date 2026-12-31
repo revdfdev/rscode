@@ -239,6 +239,21 @@ impl Workbench {
         self.workspace_storage.lock().unwrap().set(INPUT_HISTORY_KEY, Value::Array(raw).to_string());
     }
 
+    /// scmService.ts `onWillSaveHistory`: an input at the end of its history saves its text as the last entry.
+    pub(super) fn store_scm_input_drafts(&mut self) {
+        let inputs: Vec<(u64, String)> = self.scm.model.providers.iter().map(|provider| (provider.handle, provider.input.value.clone())).collect();
+        let mut changed = false;
+        for (handle, value) in inputs {
+            let Some(history) = self.scm_input_history(handle) else { continue };
+            if history.is_at_end() {
+                changed |= history.replace_last(&value) != value;
+            }
+        }
+        if changed {
+            self.save_scm_input_history();
+        }
+    }
+
     /// `SCMInput.setValue(value, false)` of `$setInputBoxValue`, before the model takes the value: the draft becomes
     /// the last entry and the new value the draft.
     pub(super) fn record_scm_input_value(&mut self, method: &str, args: &[Value]) {
@@ -378,7 +393,7 @@ impl Workbench {
         let launch = self.launch_external_terminal(Some(root.clone()), cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {
-            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&format!("Opening {} in an external terminal: {error}", root.display())));
+            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&crate::nls::localize_args("rscode/workbench/errors#externalTerminal", "Unable to open '{0}' in an external terminal: {1}", &[&root.to_string_lossy(), &error.to_string()])));
             let _ = sender.send(result);
         })
         .detach();

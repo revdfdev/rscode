@@ -240,14 +240,21 @@ impl Workbench {
             self.restore_product_icon_theme();
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        if ["window.glass.opacity", "window.glass.blur"].iter().any(|key| affects(change, key)) {
+            self.customize_theme(cx);
+        }
         if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);
+        }
+        // workspaceWatcher.ts `onDidChangeConfiguration`.
+        if ["files.watcherExclude", "files.watcherInclude"].iter().any(|key| affects(change, key)) {
+            self.start_file_watcher(cx);
         }
         // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
         if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
@@ -255,11 +262,18 @@ impl Workbench {
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
-        if affects(change, "workbench.editor.labelFormat") {
+        let label_format_changed = affects(change, "workbench.editor.labelFormat");
+        if label_format_changed {
             self.editor_groups.tab_descriptions.borrow_mut().clear();
+        }
+        if label_format_changed || affects(change, "workbench.editor.showTabIndex") {
+            self.invalidate_wrapped_tab_widths();
         }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
+        }
+        if affects(change, "workbench.editor.openPositioning") || affects(change, "workbench.editor.focusRecentEditorAfterClose") {
+            self.read_editor_group_settings();
         }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();

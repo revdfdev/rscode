@@ -30,7 +30,6 @@ const MODULE_ID: &str = "vs/workbench/contrib/welcomeWalkthrough/browser/editor/
 const CONTENT: &str = include_str!("walkthrough_part/vs_code_editor_walkthrough.md");
 const VIEW_STATE_STORAGE_KEY: &str = "memento/workbench.editor.walkThroughPart";
 const VIEW_STATE_MEMENTO_KEY: &str = "walkThroughEditorViewState";
-const UNBOUND_COMMAND: &str = "unbound";
 const UI_FONT: &str = ".SystemUIFont";
 /// `--monaco-monospace-font` starts with SF Mono, which GPUI cannot load by name; the editor's Menlo stands in.
 const MONOSPACE_FONT: &str = "Menlo";
@@ -564,7 +563,7 @@ fn expand_macros(text: &str, label: impl Fn(&str) -> Option<String>) -> String {
             continue;
         }
         expanded.push_str(&rest[..start]);
-        let shortcut = label(&after[..command_len]).unwrap_or_else(|| UNBOUND_COMMAND.to_owned());
+        let shortcut = label(&after[..command_len]).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/welcomeWalkthrough/browser/walkThroughPart#walkThrough.unboundCommand"), "unbound").into_owned());
         expanded.push_str(&format!("`` {shortcut} ``"));
         rest = &after[command_len + 1..];
     }

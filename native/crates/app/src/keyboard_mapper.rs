@@ -686,10 +686,10 @@ impl KeyboardMapper {
 }
 
 /// `ModifierLabelProvider.toLabel`: chords joined by a space, none when a key cannot be expressed.
-fn to_label(chords: &[ScanCodeChord], labels: [&str; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
+fn to_label(chords: &[ScanCodeChord], labels: [impl AsRef<str>; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
     let mut parts = Vec::new();
     for chord in chords {
-        parts.push(with_modifiers(chord.modifiers(), labels, separator, &key_label(chord)?));
+        parts.push(with_modifiers(chord.modifiers(), labels.each_ref(), separator, &key_label(chord)?));
     }
     Some(parts.join(" "))
 }

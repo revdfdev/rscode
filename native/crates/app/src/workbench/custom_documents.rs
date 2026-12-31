@@ -146,7 +146,7 @@ impl Workbench {
         self.dispose_custom_document_edits(index, removed);
         let document = &self.webview_panels.custom_editors.documents[index];
         let element = UndoElement::CustomEdit { resource: document.resource.clone(), view_type: document.view_type.clone() };
-        self.editors.undo_redo.borrow_mut().push(label.unwrap_or("Edit").to_owned(), element.resources(), new_undo_group(), 0, false, element);
+        self.editors.undo_redo.borrow_mut().push(label.map_or_else(|| crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadCustomEditors#defaultEditLabel"), "Edit").into_owned(), str::to_owned), element.resources(), new_undo_group(), 0, false, element);
     }
 
     /// `$onContentChange`: dirty without an undo element.

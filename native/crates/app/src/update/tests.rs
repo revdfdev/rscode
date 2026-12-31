@@ -405,3 +405,18 @@ fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
     assert_eq!(fetch_feed(&url).unwrap(), (200, b"{\n}\n".to_vec()));
     server.join().unwrap();
 }
+
+#[test]
+fn a_refused_feed_is_explained_in_the_display_language() {
+    let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
+    let refused = |status, key: &str, value: Value| {
+        let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
+        feed[key] = value;
+        parse_feed(FEED, status, feed.to_string().as_bytes(), &build()).unwrap_err().to_string()
+    };
+    assert_eq!(refused(500, "release", json!(1)), "Der Server hat 500 zurückgegeben");
+    assert_eq!(refused(200, "sha256hash", json!("ab")), "Der Updatefeed enthält keinen SHA-256-Hash");
+    assert_eq!(refused(200, "url", json!("http://example.com/a.zip")), "Die Update-URL muss https verwenden: http://example.com/a.zip");
+    assert_eq!(refused(200, "productVersion", json!("next")), "Die Version next des Updates ist keine semantische Version");
+    assert_eq!(refused(200, "release", json!(-1)), "Die Releasenummer -1 des Updates ist keine nicht negative ganze Zahl");
+}

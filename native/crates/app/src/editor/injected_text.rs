@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::cursor::Position;
-use super::folding::tracked;
-use super::{OpenEditor, char_advance, char_columns, edit::end_of, graphemes, is_basic_ascii_line};
+use super::edit_batch::{EditBatch, LineChange};
+use super::{OpenEditor, char_advance, char_columns, graphemes, is_basic_ascii_line};
 
 /// Who injected the text; each owner draws its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,17 +193,16 @@ impl ShapedLineCache {
         self.entries.remove(&line);
     }
 
-    pub fn lines_replaced(&mut self, start: usize, end: usize, inserted: usize) {
+    pub(crate) fn lines_replaced(&mut self, changes: &[LineChange]) {
         if self.entries.is_empty() {
             return;
         }
-        let removed = end - start + 1;
         let old = std::mem::take(&mut self.entries);
         for (line, entry) in old {
-            if line < start {
-                self.entries.insert(line, entry);
-            } else if line > end {
-                self.entries.insert(line - removed + inserted, entry);
+            match changes[..changes.partition_point(|change| change.old.start <= line)].last() {
+                None => drop(self.entries.insert(line, entry)),
+                Some(change) if line >= change.old.end => drop(self.entries.insert(line - change.old.end + change.new.end, entry)),
+                Some(_) => {}
             }
         }
     }
@@ -257,6 +256,8 @@ pub struct LineLayout {
     injections: Vec<(usize, f32, f32)>,
     /// Valid cursor char stops at grapheme cluster boundaries (`0..=len`), empty when every char is 1 cluster.
     grapheme_stops: Vec<usize>,
+    /// The char columns a decoration hides, by column and apart: they take no width, their tab stops still count.
+    hidden: Vec<Range<usize>>,
 }
 
 impl LineLayout {
@@ -290,7 +291,7 @@ impl LineLayout {
         }
         let text_x = shaped.unwrap_or_else(|| Rc::from(unshaped));
         let grapheme_stops = grapheme_stops(text);
-        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, content)| (column, width, width / content.chars().count().max(1) as f32)).collect(), grapheme_stops }
+        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, content)| (column, width, width / content.chars().count().max(1) as f32)).collect(), grapheme_stops, hidden: Vec::new() }
     }
 
     /// The visible column char `column` starts at, the injected chars before it counted.
@@ -302,8 +303,27 @@ impl LineLayout {
         self.text_x.len() - 1
     }
 
-    fn injected_before(&self, column: usize, including_column: bool) -> f32 {
-        self.injections.iter().take_while(|(at, ..)| *at < column || (including_column && *at == column)).map(|(_, width, _)| width).sum()
+    /// How far the injected and the hidden text before `column` move it from its model x.
+    fn shift_before(&self, column: usize, including_column: bool) -> f32 {
+        let injected: f32 = self.injections.iter().take_while(|(at, ..)| *at < column || (including_column && *at == column)).map(|(_, width, _)| width).sum();
+        injected - self.hidden_before(column)
+    }
+
+    fn hidden_before(&self, column: usize) -> f32 {
+        self.hidden.iter().take_while(|range| range.start < column).map(|range| self.text_x[range.end.min(column)] - self.text_x[range.start]).sum()
+    }
+
+    /// The layout with the char columns `hidden`, by column and apart, taking no room.
+    pub fn hiding(self, hidden: Vec<Range<usize>>) -> Self {
+        LineLayout { hidden, ..self }
+    }
+
+    pub fn hidden(&self) -> &[Range<usize>] {
+        &self.hidden
+    }
+
+    pub fn is_hidden(&self, column: usize) -> bool {
+        self.hidden.iter().any(|range| range.contains(&column))
     }
 
     /// The model text's x at `column`, without injections.
@@ -330,7 +350,7 @@ impl LineLayout {
     /// `PositionAffinity.None`: a position at an injection is before it, as the cursor draws.
     pub fn x(&self, column: usize) -> f32 {
         let column = column.min(self.len());
-        self.text_x[column] + self.injected_before(column, false)
+        self.text_x[column] + self.shift_before(column, false)
     }
 
     /// A cursor at `column` after `past` of the injections there.
@@ -343,7 +363,7 @@ impl LineLayout {
     /// `PositionAffinity.Right`: where the char at `column` starts, after the injections at it.
     pub fn char_x(&self, column: usize) -> f32 {
         let column = column.min(self.len());
-        self.text_x[column] + self.injected_before(column, true)
+        self.text_x[column] + self.shift_before(column, true)
     }
 
     /// `convertModelRangeToViewRange`: an empty range sits before the injections at it; a range starts after
@@ -453,17 +473,18 @@ impl LineLayout {
         let mut injected = 0.;
         let mut injections = self.injections.iter().peekable();
         for column in 0..=self.len() {
+            let hidden = self.hidden_before(column);
             while let Some((_, width, _)) = injections.next_if(|(at, ..)| *at == column) {
-                if x < self.text_x[column] + injected + width {
+                if x < self.text_x[column] + injected - hidden + width {
                     return self.text_x[column];
                 }
                 injected += width;
             }
-            if column < self.len() && x < self.text_x[column + 1] + injected {
-                break;
+            if column < self.len() && x < self.text_x[column + 1] + injected - self.hidden_before(column + 1) {
+                return x - injected + hidden;
             }
         }
-        x - injected
+        x - injected + self.hidden_before(self.len())
     }
 
     pub fn injection_column(&self, index: usize) -> usize {
@@ -472,7 +493,7 @@ impl LineLayout {
 
     /// The injections of the line with their x, for drawing.
     pub fn injection_x(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        self.injections.iter().enumerate().map(|(index, &(column, ..))| (index, self.text_x[column.min(self.len())] + self.injections[..index].iter().map(|(_, width, _)| width).sum::<f32>()))
+        self.injections.iter().enumerate().map(|(index, &(column, ..))| (index, self.text_x[column.min(self.len())] - self.hidden_before(column) + self.injections[..index].iter().map(|(_, width, _)| width).sum::<f32>()))
     }
 }
 
@@ -482,6 +503,12 @@ impl OpenEditor {
         let first = self.injected_text.partition_point(|injection| injection.position.line < line);
         let count = self.injected_text[first..].partition_point(|injection| injection.position.line == line);
         &self.injected_text[first..first + count]
+    }
+
+    /// The char columns of model line `line` its decorations hide.
+    fn hidden_text_on(&self, line: usize) -> Vec<Range<usize>> {
+        let first = self.hidden_text.partition_point(|(hidden, _)| *hidden < line);
+        self.hidden_text[first..].iter().take_while(|(hidden, _)| *hidden == line).map(|(_, range)| range.clone()).collect()
     }
 
     /// How many injections at cursor `index`'s head it sits after: set by the last cursor move while the cursors
@@ -631,7 +658,8 @@ impl OpenEditor {
         };
         let text = &document.lines[line];
         let tab_size = document.indentation.tab_size;
-        LineLayout::with_text_x(text, tab_size, shaped, self.injected_text_on(line).iter().enumerate().map(|(index, injection)| (injection.position.column, columns(index, injection), injection.content.as_str())))
+        let injections = self.injected_text_on(line).iter().enumerate().map(|(index, injection)| (injection.position.column, columns(index, injection), injection.content.as_str()));
+        LineLayout::with_text_x(text, tab_size, shaped, injections).hiding(self.hidden_text_on(line))
     }
 
     /// `changeDecorations` of one owner's injected text: replaces what it injected before; the lines with
@@ -654,10 +682,9 @@ impl OpenEditor {
     }
 
     /// The injections follow an edit like their owner's decorations (intervalTree.ts `nodeAcceptEdit`).
-    pub(super) fn track_injected_text(&mut self, start: Position, end: Position, text: &str) {
-        let new_end = end_of(start, text);
+    pub(super) fn track_injected_text(&mut self, batch: &EditBatch) {
         for injection in &mut self.injected_text {
-            injection.position = tracked(injection.position, start, end, new_end, injection.at_range_start);
+            injection.position = batch.tracked(injection.position, injection.at_range_start);
         }
         self.injected_text.sort_by_key(|injection| injection.position);
     }

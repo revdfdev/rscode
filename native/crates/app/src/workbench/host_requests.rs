@@ -2,26 +2,30 @@
 //! mainThreadEditor.ts. `main_thread_commands.rs::route` names them; they arrive through `main_thread.rs`.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use config::configuration::Overrides;
 use config::indentation::creation_options;
+use config::workspace::Workspace;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
 use exthost::settings_file_system;
 use files::encoding;
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
+use super::snippet_variables::SnippetVariables;
+use super::text_files::{Stat, read_with_stat, stat};
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{
-    CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
-    on_disk, selections_after, text_between, uri_string,
+    CursorEdit, EditReason, OpenEditor, OpenError, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
+    on_disk, selections_after, split_fragment, split_query, text_between, uri_string,
 };
 use crate::commands::Outcome;
 use crate::editor::decoration_types::TextDecoration;
@@ -33,6 +37,12 @@ use crate::host_sync::snapshot_id;
 mod tests;
 
 type HostResult = Result<Value, Value>;
+
+const TOO_LARGE_FOR_SYNCING: &str = "Files above 50MB cannot be synchronized with extensions.";
+
+fn cannot_open(scheme: &str, path: &Path, detail: &str) -> Value {
+    serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
+}
 
 impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -79,7 +89,9 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line)).unwrap_or_default();
+        // shortcut: `display: none` of a type's `light` or `dark` object follows a theme kind switch at the next set.
+        let dark = !self.theme.kind.is_light();
+        let (stickiness, is_whole_line, hides_text) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line, decoration_type.style(dark).hides_text)).unwrap_or_default();
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -96,10 +108,12 @@ impl Workbench {
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
             decoration.stickiness = stickiness;
             decoration.is_whole_line = is_whole_line;
+            decoration.hides_text = hides_text;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);
         editor.text_decorations.extend(decorations);
+        editor.refresh_hidden_text();
         let injections = self.decoration_content_text(self.editors.active().expect("found above"));
         self.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
         // The editor draws its decorations: the parts that show it draw again, not the whole Workbench.
@@ -118,6 +132,7 @@ impl Workbench {
             matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME | super::comments::INPUT_SCHEME)
                 || (playground_open && scheme == super::walkthrough_part::SNIPPET_SCHEME)
                 || scm_inputs.iter().any(|(scheme, path)| model.document().is(scheme, path))
+                || self.command_models.iter().any(|(scheme, path)| model.document().is(scheme, path))
         });
         if self.editors.models.len() != count {
             self.editors_changed(cx);
@@ -149,17 +164,49 @@ impl Workbench {
     /// (`provider_content` an array) or of a content provider's text (a string), opened without an editor and kept
     /// while the host references it. `options.encoding` decodes a new model, or a clean open one again.
     pub(crate) fn try_open_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
+        self.open_document_model(uri, options, provider_content, ignore_path_case, false, cx)
+    }
+
+    /// `try_open_document` for an extension's `openTextDocument` and `showTextDocument`, which reject a file that seems
+    /// binary (textFileEditorModel.ts `acceptTextOnly`). The diff editors keep such a file open as text.
+    pub(crate) fn try_open_text_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
+        self.open_document_model(uri, options, provider_content, ignore_path_case, true, cx)
+    }
+
+    fn open_document_model(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, accept_text_only: bool, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         // uriIdentityService.ts `asCanonicalUri`: where the provider ignores path case, the casing opened first wins.
         if ignore_path_case {
             let lowercase = path.to_string_lossy().to_lowercase();
             let first_casing = self.editors.all_editors().map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
             if let Some(uri) = first_casing {
-                return self.try_open_document(&uri, options, provider_content, false, cx);
+                return self.open_document_model(&uri, options, provider_content, false, accept_text_only, cx);
             }
         }
-        let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
+        let too_large = || cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING);
+        let binary = || {
+            let detail = crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#fileBinaryError"), "File seems to be binary and cannot be opened as text");
+            serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
+        };
+        let unreadable = |error: std::io::Error| serialized_error(&format!("cannot open {}. Detail: {}", uri_string(scheme, path), crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])));
         let requested = options["encoding"].as_str();
+        // Open Anyway gives one group a text model of its own, and a workspace edit can reach a placeholder's: neither is replaced.
+        let is_placeholder = |editor: &OpenEditor| matches!(editor.document().open_error, Some(OpenError::Binary(_))) && !editor.is_dirty();
+        let is_open = |placeholder: bool| self.editors.all_editors().any(|editor| editor.document().is(scheme, path) && is_placeholder(editor) == placeholder);
+        if accept_text_only && is_open(true) && !is_open(false) {
+            // `files_changed` leaves a placeholder alone: the file may be text by now.
+            let bytes = self.read_bytes(scheme, path).map_err(unreadable)?;
+            if encoding::detect(&bytes).seems_binary {
+                return Err(binary());
+            }
+            let document = TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap());
+            if document.too_large_for_syncing {
+                return Err(too_large());
+            }
+            self.editors.resolve_placeholder(document);
+            self.editors_changed(cx);
+            cx.notify();
+        }
         if let Some(model) = self.editors.model_mut(scheme, path) {
             if model.document().too_large_for_syncing {
                 return Err(too_large());
@@ -174,14 +221,21 @@ impl Workbench {
         }
         let document = match (scheme, provider_content) {
             (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
-            (_, Value::Array(_)) => {
+            // The disk branch keeps the stat for the save conflict check, but only when it reads the provider's file: a
+            // `vscode-userdata` path keeps its query, and on Windows its `/C:/...` form (`uri_parts`).
+            (scheme, Value::Array(_)) if !on_disk(scheme) || Path::new(&crate::uri::fs_path("file", uri["authority"].as_str().unwrap_or_default(), uri["path"].as_str().unwrap_or_default())) != path => {
                 let bytes: Vec<u8> = serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs");
+                if accept_text_only && encoding::detect(&bytes).seems_binary {
+                    return Err(binary());
+                }
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             (_, Value::String(text)) => TextDocument::from_text(scheme, path, text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap()),
             (scheme, _) if on_disk(scheme) => {
-                let bytes = std::fs::read(path)
-                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?;
+                let bytes = self.read_bytes(scheme, path).map_err(unreadable)?;
+                if accept_text_only && encoding::detect(&bytes).seems_binary {
+                    return Err(binary());
+                }
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             // mainThreadDocuments.ts `_handleUntitledScheme`: an untitled model for the path, never over an existing file.
@@ -220,6 +274,131 @@ impl Workbench {
         Ok(uri.clone())
     }
 
+    /// editorExtensions.ts `registerModelAndPositionCommand`: `handler` runs with a model of its first argument, which
+    /// `createModelReference` loads when none is open and holds until the result. A file is read off the main thread.
+    pub(super) fn register_model_command(&mut self, id: impl Into<String>, handler: impl Fn(&mut Self, Vec<Value>, &mut Context<Self>) -> Outcome + 'static) {
+        let handler = Rc::new(handler);
+        self.commands.register(id, move |workbench, args, _, cx| {
+            let Some((resource, (scheme, path))) = args.first().and_then(|uri| Some((uri.clone(), uri_parts(uri).ok()?))) else { return Outcome::error("Illegal argument") };
+            if workbench.editors.model(scheme, &path).is_some() {
+                return handler(workbench, args, cx);
+            }
+            let scheme = scheme.to_owned();
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            let handler = handler.clone();
+            let held = (scheme.clone(), path.clone());
+            let hold = held.clone();
+            let run = move |workbench: &mut Self, opened: HostResult, cx: &mut Context<Self>| {
+                let outcome = match opened {
+                    Ok(_) => handler(workbench, args, cx),
+                    Err(error) => Outcome::Ready(Err(error)),
+                };
+                cx.spawn(async move |workbench, cx| {
+                    let result = match outcome {
+                        Outcome::Ready(result) => Ok(result),
+                        Outcome::Pending(result) => result.await,
+                    };
+                    drop(result.map(|result| sender.send(result)));
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        if let Some(index) = workbench.command_models.iter().position(|model| *model == held) {
+                            workbench.command_models.swap_remove(index);
+                        }
+                        workbench.release_host_models(cx);
+                    });
+                })
+                .detach();
+            };
+            if !on_disk(&scheme) {
+                let content = workbench.needs_host_text(&resource).then(|| workbench.host.call("workbench", "resolveTextContent", vec![resource.clone()]));
+                cx.spawn(async move |workbench, cx| {
+                    let content = match content {
+                        Some(content) => content.await.ok().and_then(Result::ok).unwrap_or_default(),
+                        None => Value::Null,
+                    };
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.command_models.push(hold);
+                        let opened = workbench.open_command_document(&resource, &scheme, &path, &content, cx);
+                        run(workbench, opened, cx);
+                    });
+                })
+                .detach();
+                return Outcome::Pending(receiver);
+            }
+            let read = cx.background_spawn({
+                let path = path.clone();
+                async move { read_with_stat(&path) }
+            });
+            cx.spawn(async move |workbench, cx| {
+                let read = read.await;
+                let seen = read.as_ref().ok().and_then(|(stat, _)| *stat);
+                let Ok(opened) = workbench.update(cx, |workbench, cx| {
+                    workbench.command_models.push(hold);
+                    workbench.open_read_model(&scheme, &path, read, cx)
+                }) else {
+                    return;
+                };
+                // The file may have changed since the read, when there was no model to reload.
+                let changed = cx.background_spawn({
+                    let path = path.clone();
+                    async move { stat(&path).filter(|disk| Some(*disk) != seen).and_then(|_| read_with_stat(&path).ok()) }
+                });
+                let changed = changed.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    let opened = opened.and_then(|opened| match changed {
+                        Some(read) => workbench.update_read_model(&scheme, &path, seen, read, cx),
+                        None => Ok(opened),
+                    });
+                    run(workbench, opened, cx);
+                });
+            })
+            .detach();
+            Outcome::Pending(receiver)
+        });
+    }
+
+    /// `try_open_document` for a command, which holds the model itself.
+    fn open_command_document(&mut self, resource: &Value, scheme: &str, path: &Path, content: &Value, cx: &mut Context<Self>) -> HostResult {
+        // Another open may have made the model meanwhile.
+        if self.editors.model(scheme, path).is_some() {
+            return Ok(Value::Null);
+        }
+        let opened = self.try_open_document(resource, &Value::Null, content, false, cx)?;
+        if let Some(model) = self.editors.model_mut(scheme, path) {
+            model.text_model_mut().host_reference = None;
+        }
+        Ok(opened)
+    }
+
+    /// `try_open_document` for a file that was read already.
+    fn open_read_model(&mut self, scheme: &str, path: &Path, read: std::io::Result<(Option<Stat>, Vec<u8>)>, cx: &mut Context<Self>) -> HostResult {
+        // Another open may have made the model meanwhile.
+        if self.editors.model(scheme, path).is_some() {
+            return Ok(Value::Null);
+        }
+        let (stat, bytes) = read.map_err(|failed| cannot_open(scheme, path, &crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &failed.to_string()])))?;
+        self.keep_stat(scheme, path, stat);
+        let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap());
+        if document.too_large_for_syncing {
+            return Err(cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING));
+        }
+        self.editors.open_model(document);
+        self.editors_changed(cx);
+        Ok(Value::Null)
+    }
+
+    /// `reload_model` with a file read again since `seen`, unless the model was edited or reloaded meanwhile.
+    fn update_read_model(&mut self, scheme: &str, path: &Path, seen: Option<Stat>, (stat, bytes): (Option<Stat>, Vec<u8>), cx: &mut Context<Self>) -> HostResult {
+        let reloaded = self.text_files.stats.get(&(scheme.to_owned(), path.to_path_buf())).copied() != seen;
+        let Some(model) = self.editors.model(scheme, path).filter(|model| !reloaded && !model.is_dirty()) else { return Ok(Value::Null) };
+        let text = encoding::decode(&bytes, &model.document().encoding);
+        if crate::editor::too_large_for_syncing(&text) {
+            return Err(cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING));
+        }
+        self.update_model(scheme, path, &text, true, cx);
+        self.keep_stat(scheme, path, stat);
+        Ok(Value::Null)
+    }
+
     /// `setEncoding(encoding, EncodingMode.Decode)` of an open model: an untitled model takes the encoding, a clean
     /// file model is read again in it (`forceResolveFromFile`) and takes the encoding the read settled on. A model of an
     /// extension's file system provider is decoded from `provider_bytes`, which the session thread read through it.
@@ -236,10 +415,15 @@ impl Workbench {
         if model.is_dirty() {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
+        // Before the read, as `read_bytes`.
+        let stat = on_disk(scheme).then(|| super::text_files::stat(path)).flatten();
         let bytes = match on_disk(scheme) {
-            true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
+            true => Some(std::fs::read(path).map_err(|error| crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()]))?),
             false => provider_bytes,
         };
+        if let Some(stat) = stat {
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
+        }
         let settings = self.settings.lock().unwrap();
         let resource = on_disk(scheme).then_some(path);
         let detected = bytes.as_deref().and_then(|bytes| crate::encoding_guess::detect(bytes, &settings, resource, false));
@@ -434,6 +618,10 @@ impl Workbench {
         let (scheme, ref path) = uri_parts(uri)?;
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
         model.mark_saved();
+        // The next save compares with the version the provider wrote.
+        if let Some(stat) = on_disk(scheme).then(|| super::text_files::stat(path)).flatten() {
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
+        }
         let model = self.editors.model(scheme, path).expect("just saved");
         self.host.send_saved(&self.editors, model, true);
         cx.notify();
@@ -475,7 +663,7 @@ impl Workbench {
             let document = self.layout_settings_document(path).map_err(|error| serialized_error(&error))?;
             self.editors.open(document, !pinned);
         } else if on_disk(scheme) {
-            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
+            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])))?;
             self.editors.open(document, !pinned);
         } else {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
@@ -743,12 +931,20 @@ impl Workbench {
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are
 /// each copy's first tab stop. The expanded templates come back in the order given.
-pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
+pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, workspace: Option<&Workspace>, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
     let mut cursor_edits = Vec::new();
     let mut texts = Vec::new();
-    for &(start, end, template, keep_whitespace) in snippets {
+    let now = chrono::Local::now();
+    let TextDocument { scheme, path, .. } = &*editor.document();
+    let path = split_query(scheme, split_fragment(scheme, path).0).0;
+    for (cursor_index, &(start, end, template, keep_whitespace)) in snippets.iter().enumerate() {
         let line_indent: String = editor.document().lines[start.line].chars().take(start.column).take_while(|c| *c == ' ' || *c == '\t').collect();
-        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, languages, start, end, clipboard));
+        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| {
+            snippet_variable(name, editor, path, languages, start, end, clipboard).or_else(|| {
+                let comments = editor.comments_at(languages, start.line, start.column);
+                SnippetVariables { path: Some(path), comments, cursor_index, workspace, now }.resolve(name)
+            })
+        });
         let prefix = |chars: usize| snippet.text.chars().take(chars).collect::<String>();
         let selection = Selection { anchor: end_of(start, &prefix(snippet.selection.start)), head: end_of(start, &prefix(snippet.selection.end)) };
         cursor_edits.push(CursorEdit::new(vec![Replace::new(start, end, snippet.text.clone())], selection));
@@ -769,10 +965,10 @@ fn css_hex_alpha(color: &str) -> String {
     }
 }
 
-/// snippetVariables.ts: the selection, model and file variables; the rest insert their default.
-fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
+/// snippetVariables.ts: the selection, model and file variables; `SnippetVariables` has the rest. `path` is the model's
+/// `uri.fsPath`.
+fn snippet_variable(name: &str, editor: &OpenEditor, path: &Path, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
     let lines = &editor.document().lines;
-    let path = &editor.document().path;
     match name {
         "CLIPBOARD" => clipboard.map(str::to_owned),
         "SELECTION" | "TM_SELECTED_TEXT" => Some(text_between(lines, start, end)).filter(|text| !text.is_empty()),
@@ -780,7 +976,7 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
         "TM_CURRENT_WORD" => editor.document().word_at(languages, end.line, end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
         "TM_LINE_INDEX" => Some(end.line.to_string()),
         "TM_LINE_NUMBER" => Some((end.line + 1).to_string()),
-        "TM_FILENAME" => Some(editor.document().name()),
+        "TM_FILENAME" => Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
         "TM_FILENAME_BASE" => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()),
         "TM_DIRECTORY" => path.parent().map(|parent| parent.to_string_lossy().into_owned()),
         "TM_FILEPATH" => Some(path.to_string_lossy().into_owned()),

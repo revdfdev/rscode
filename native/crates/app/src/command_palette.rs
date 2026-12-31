@@ -3,7 +3,7 @@
 //! accent-insensitive substring or by exact id, then "similar commands" by TF-IDF; recently used first.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use exthost::scan::ScannedExtension;
@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::commands::Commands;
 use crate::contextkey::{Context, Expr};
+use crate::editor::BLOCK_COMMENT_LINES;
 use crate::filters::{Matches, matches_base_contiguous_sub_string, matches_words, try_normalize_to_base};
 use crate::keybindings::ExtensionSource;
 use crate::notifications::Severity;
@@ -233,7 +234,11 @@ impl MenuItem {
 /// The reference's label of a workbench or editor command: `MenuRegistry.getCommand`'s title, else the command
 /// palette item's, else the editor action's (keybindingsEditor.ts `getActionsLabels`).
 pub fn reference_label(id: &str) -> Option<&'static str> {
-    REFERENCE["labels"][id].as_str().or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
+    REFERENCE["labels"][id]
+        .as_str()
+        .or_else(|| (id == BLOCK_COMMENT_LINES).then_some("Toggle Block Comment Around Lines"))
+        .or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
+        .or_else(|| (cfg!(not(target_os = "macos")) && id == crate::menus::TOGGLE_MENU_BAR).then_some("View: Toggle Menu Bar"))
 }
 
 /// terminal.clipboard.contribution.ts registers `pasteSelection` (f1) only on Linux, so the reference's dump, made on
@@ -298,7 +303,20 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
-    items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: crate::nls::localize_args("rscode/workbench/manageStores#manageStores", "Manage Stores...", &[]), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    // layoutActions.ts `ToggleMenubarAction` (f1), registered on Windows and Linux only, so the reference's dump, made on
+    // macOS, has no item for it.
+    #[cfg(not(target_os = "macos"))]
+    items.push(MenuItem {
+        id: crate::menus::TOGGLE_MENU_BAR.into(),
+        title: crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#toggleMenuBar"), "Toggle Menu Bar").into_owned(),
+        category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()),
+        description: None,
+        when: Expr::deserialize("!isSessionsWindow"),
+        precondition: Expr::deserialize("!isSessionsWindow"),
+        source: None,
+    });
+    items.push(MenuItem { id: crate::workbench::add_gitignore::ADD_GITIGNORE.into(), title: crate::nls::localize_args("rscode/workbench/addGitignore#command", "Add Gitignore", &[]), category: None, description: None, when: None, precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";
@@ -318,14 +336,15 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
 
 /// Add explicit menu entries first, then commands without an entry, in registration order.
 pub fn append_extensions(items: &mut Vec<MenuItem>, extensions: &[ScannedExtension]) {
+    let registered: HashSet<&str> = REFERENCE["menuCommands"].as_array().expect("an array").iter().filter_map(Value::as_str).collect();
+    let mut owners: HashMap<String, &ScannedExtension> = HashMap::new();
     let mut commands: Vec<MenuItem> = Vec::new();
     for extension in extensions {
         for command in contributed_commands(extension) {
             // menusExtensionPoint.ts `handleCommand`: an id `MenuRegistry.getCommand` already knows.
-            let owner = commands.iter().rev().find(|known| known.id == command.id).and_then(|known| known.source.as_ref()).and_then(|source| extensions.iter().find(|owner| owner.id == source.id));
-            let message = match owner {
+            let message = match owners.insert(command.id.clone(), extension) {
                 Some(owner) => Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#dup1", "Command `{0}` already registered by {1} ({2})", &[&command.id, owner.description["displayName"].as_str().or(owner.description["name"].as_str()).unwrap_or_default(), &owner.id])),
-                None if REFERENCE["menuCommands"].as_array().expect("an array").iter().any(|id| *id == command.id) => Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#dup0", "Command `{0}` already registered", &[&command.id])),
+                None if registered.contains(command.id.as_str()) => Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#dup0", "Command `{0}` already registered", &[&command.id])),
                 None => None,
             };
             if let Some(message) = message {
@@ -334,16 +353,19 @@ pub fn append_extensions(items: &mut Vec<MenuItem>, extensions: &[ScannedExtensi
             commands.push(command);
         }
     }
+    // Reversed: the first registration of an id wins here, the last one in `extension_menus`.
+    let commands_by_id: HashMap<&str, &MenuItem> = commands.iter().rev().map(|command| (command.id.as_str(), command)).collect();
     for extension in extensions {
         for entry in extension.description["contributes"]["menus"]["commandPalette"].as_array().into_iter().flatten() {
             // menusExtensionPoint.ts skips entries of commands nobody contributes.
-            let Some(command) = entry["command"].as_str().and_then(|id| commands.iter().find(|command| command.id == id)) else { continue };
+            let Some(command) = entry["command"].as_str().and_then(|id| commands_by_id.get(id).copied()) else { continue };
             let when = entry["when"].as_str().and_then(Expr::deserialize);
             items.push(MenuItem { when, ..command.clone() });
         }
     }
+    let mut listed: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
     for command in commands {
-        if !items.iter().any(|item| item.id == command.id) {
+        if listed.insert(command.id.clone()) {
             items.push(command);
         }
     }
@@ -551,6 +573,7 @@ pub const EDITOR_ACTIONS: &[(&str, &str, &str, Option<&str>)] = &[
     ("editor.action.addCommentLine", "Add Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.add", Some("!editorReadonly")),
     ("editor.action.removeCommentLine", "Remove Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.remove", Some("!editorReadonly")),
     ("editor.action.blockComment", "Toggle Block Comment", "vs/editor/contrib/comment/browser/comment#comment.block", Some("!editorReadonly")),
+    (BLOCK_COMMENT_LINES, "Toggle Block Comment Around Lines", "rscode/editor/comment#blockCommentLines", Some("!editorReadonly")),
     ("editor.action.revealDefinition", "Go to Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label", Some("editorHasDefinitionProvider")),
     ("editor.action.revealDefinitionAside", "Open Definition to the Side", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclToSide.label", Some("editorHasDefinitionProvider && !isInEmbeddedEditor")),
     ("editor.action.peekDefinition", "Peek Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.previewDecl.label", Some("editorHasDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),

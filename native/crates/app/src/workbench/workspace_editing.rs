@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::backup_tracker::{BackupWorkspace, backup_home};
-use super::file_dialogs::WORKSPACE_FILTER;
+use super::file_dialogs::{WORKSPACE_EXTENSION, workspace_filter};
 use super::lifecycle::ShutdownReason;
 use crate::commands::Outcome;
 use crate::dialog;
@@ -258,9 +258,11 @@ impl Workbench {
         tree.invalidate_rows();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
+        // A folder rename changes `${workspaceFolderName}` without a `terminal.integrated` key, so the
+        // configuration path alone never republishes `Terminal.name`; the sync sends only changed titles.
+        self.sync_terminals_to_host();
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
         self.migrate_configurations(cx);
-        self.text_files.watched_files.clear();
         self.start_file_watcher(cx);
         self.sync_settings_watches();
         // An added folder of another scheme waits for its provider's activation, then for its settings.
@@ -484,13 +486,13 @@ impl Workbench {
     /// `pickNewWorkspacePath`: the save dialog with the workspace filter, the extension added when missing.
     fn pick_new_workspace_path(&mut self, cx: &mut Context<Self>) -> futures::channel::oneshot::Receiver<Option<PathBuf>> {
         let default_path = Some(self.default_workspace_path().join(self.new_workspace_name()));
-        let filters = vec![(WORKSPACE_FILTER.0.into(), vec![WORKSPACE_FILTER.1.into()])];
+        let filters = vec![workspace_filter()];
         let picked = self.show_save_dialog(FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#saveWorkspace"), "Save Workspace").into_owned()), button_label: Some(crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/abstractWorkspaceEditingService#save"), "Save").into_owned()), filters, default_path, ..FileDialog::default() }, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {
-            let picked = picked.await.ok().flatten().map(|path| match path.extension().is_some_and(|extension| extension == WORKSPACE_FILTER.1) {
+            let picked = picked.await.ok().flatten().map(|path| match path.extension().is_some_and(|extension| extension == WORKSPACE_EXTENSION) {
                 true => path,
-                false => PathBuf::from(format!("{}.{}", path.display(), WORKSPACE_FILTER.1)),
+                false => PathBuf::from(format!("{}.{}", path.display(), WORKSPACE_EXTENSION)),
             });
             let _ = sender.send(picked);
         })
@@ -505,8 +507,8 @@ impl Workbench {
             return file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         }
         match workspace.and_then(|workspace| workspace.folders.first()) {
-            Some(folder) => format!("{}.{}", folder.fs_path().file_name().unwrap_or_default().to_string_lossy(), WORKSPACE_FILTER.1),
-            None => format!("workspace.{}", WORKSPACE_FILTER.1),
+            Some(folder) => format!("{}.{}", folder.fs_path().file_name().unwrap_or_default().to_string_lossy(), WORKSPACE_EXTENSION),
+            None => format!("workspace.{}", WORKSPACE_EXTENSION),
         }
     }
 

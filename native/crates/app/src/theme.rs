@@ -1,13 +1,14 @@
 //! Color themes as `ColorThemeData` resolves them: the theme file's `include` chain merged, then the
 //! color registry default for every key the theme leaves out (src/vs/platform/theme/common/colorUtils.ts).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
 use exthost::scan::ScannedExtension;
-use gpui::Rgba;
+use gpui::{Rgba, WindowBackgroundAppearance};
 use serde_json::Value;
 
 use crate::semantic_tokens::{SemanticTheme, SemanticTokenRule, TokenClassificationRegistry, read_semantic_token_customizations, read_theme_file_semantics, semantic_highlighting};
@@ -57,6 +58,11 @@ pub struct Theme {
     pub semantic_highlighting: bool,
     /// colorExtensionPoint.ts: the `contributes.colors` defaults of every extension, by color id.
     extension_colors: Arc<ExtensionColors>,
+    /// `window.glass.opacity`: the share of the theme's own alpha a glass theme paints; 1 keeps the theme's colors.
+    glass_opacity: f32,
+    /// Whether the theme asks for a glass window (`glass`): resolved once when the theme loads and again when
+    /// `set_customizations` applies the settings, so `color`, `flattened` and `on_workbench` do not resolve it per call.
+    glass_window: bool,
 }
 
 /// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
@@ -154,7 +160,10 @@ impl ColorThemeEntry {
             semantic,
             semantic_highlighting: file_semantic_highlighting,
             extension_colors: self.extension_colors.clone(),
+            glass_opacity: 1.,
+            glass_window: false,
         };
+        theme.glass_window = theme.glass_for(&theme.custom_colors);
         theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
         theme.set_semantic_customizations(&Value::Null, &Value::Null);
         Ok(theme)
@@ -186,14 +195,15 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
     Ok(entries)
 }
 
-/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast light falls back to light.
+/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast falls back to dark, high contrast
+/// light to light.
 fn extension_colors(extensions: &[ScannedExtension]) -> ExtensionColors {
     let mut colors = HashMap::new();
     for extension in extensions {
         for color in extension.description["contributes"]["colors"].as_array().into_iter().flatten() {
             let Some(id) = color["id"].as_str() else { continue };
             let value = |key: &str| color["defaults"][key].as_str().map(str::to_owned);
-            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast"), value("highContrastLight").or_else(|| value("light"))]);
+            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast").or_else(|| value("dark")), value("highContrastLight").or_else(|| value("light"))]);
         }
     }
     colors
@@ -357,12 +367,71 @@ const ANSI_SETTINGS: [&str; 16] = [
     "ansiBrightBlack", "ansiBrightRed", "ansiBrightGreen", "ansiBrightYellow", "ansiBrightBlue", "ansiBrightMagenta", "ansiBrightCyan", "ansiBrightWhite",
 ];
 
+/// An alpha as the workbench paints it: two decimals, as `Color.toString` writes it into the workbench's `--vscode-*`
+/// variables, and then 8 bits, as Blink paints it. `color` scales by `window.glass.opacity` before rounding, and
+/// `glass_for` decides on the same rounded alpha, so a shell alpha that paints opaque does not ask for glass.
+fn painted_alpha(alpha: f32) -> f32 {
+    ((alpha * 100.).round() / 100. * 255.).round() / 255.
+}
+
 impl Theme {
     /// The theme's color, else the registry default; `None` where upstream resolves to no color.
     /// The alpha has two decimals, as `Color.toString` writes it into the workbench's `--vscode-*` variables, and
     /// then 8 bits, as Blink paints it.
     pub fn color(&self, key: &str) -> Option<Rgba> {
-        self.resolve(key).map(|color| Rgba { a: ((color.a * 100.).round() / 100. * 255.).round() / 255., ..color })
+        let color = self.resolve(key)?;
+        // `window.glass.opacity` scales what a glass theme leaves to the desktop; an opaque color is the theme's own.
+        let opacity = if color.a < 1. && self.glass() { self.glass_opacity } else { 1. };
+        Some(Rgba { a: painted_alpha(color.a * opacity), ..color })
+    }
+
+    /// A translucent `modernUI.shellBackground` that the theme or a customization writes out is the theme asking for
+    /// a glass window: `render` gives the window a `Blurred` background and `shell_background` and `title_bar` keep
+    /// the alpha instead of compositing it onto an opaque color. A shell color left to its default inheritance
+    /// (`titleBar.activeBackground`) does not count: only a shell color that is defined asks for the glass. The
+    /// answer is resolved when the theme loads and when `set_customizations` changes the user's colors.
+    pub fn glass(&self) -> bool {
+        self.glass_window
+    }
+
+    /// Whether the theme asks for glass with `colors` as the settings' `workbench.colorCustomizations`, without
+    /// changing the theme: a previewed theme is not the theme the settings name, so the accepted theme is checked
+    /// against the current customizations.
+    pub fn glass_with_customizations(&self, colors: &Value) -> bool {
+        self.glass_for(&self.color_customizations(colors))
+    }
+
+    /// `glass()` for a set of `custom_colors`: `defines` and `resolve` of `modernUI.shellBackground`, decided on the
+    /// alpha `color()` paints (`painted_alpha`).
+    fn glass_for(&self, custom_colors: &HashMap<String, Option<Rgba>>) -> bool {
+        const SHELL: &str = "modernUI.shellBackground";
+        let defined = match custom_colors.get(SHELL) {
+            Some(color) => color.is_some(),
+            None => self.colors.contains_key(SHELL),
+        };
+        let color = match custom_colors.get(SHELL) {
+            Some(Some(color)) => Some(*color),
+            Some(None) => self.default_color(SHELL),
+            None => self.theme_color(SHELL),
+        };
+        defined && color.is_some_and(|color| painted_alpha(color.a) < 1.)
+    }
+
+    /// The background appearance a theme asks for: a glass theme blurs the desktop behind the window, any other
+    /// window stays opaque.
+    pub fn window_background(&self) -> WindowBackgroundAppearance {
+        if self.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+    }
+
+    /// `window.glass.opacity`: scales the alpha of every color a glass theme paints, 1 keeps the theme's own alphas.
+    pub fn set_glass_opacity(&mut self, opacity: f32) {
+        self.glass_opacity = opacity;
+    }
+
+    /// `make_opaque(color, background)` composites a translucent color the way the CSS would; a glass theme keeps the
+    /// alpha so the blurred desktop still shows through.
+    pub(crate) fn flattened(&self, color: Rgba, background: Rgba) -> Rgba {
+        if self.glass() { color } else { make_opaque(color, background) }
     }
 
     fn resolve(&self, key: &str) -> Option<Rgba> {
@@ -392,10 +461,26 @@ impl Theme {
             // `parseColorValue`: a `#` value is a color, anything else the id of another color.
             return match defaults[index].as_deref()? {
                 hex if hex.starts_with('#') => parse_hex(hex),
-                id => self.resolve(id),
+                id => self.referenced_color(key, id),
             };
         }
         self.evaluate(&registry_default(key, self.kind))
+    }
+
+    /// The color `id`, which the contributed color `key` has as its default. None when it leads back to `key` or is too
+    /// far away: upstream's `getColor` runs out of stack on those and throws, which here ends the app.
+    fn referenced_color(&self, key: &str, id: &str) -> Option<Rgba> {
+        const MOST: usize = 32;
+        thread_local! {
+            static FOLLOWED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        if FOLLOWED.with_borrow(|keys| keys.len() == MOST || keys.iter().any(|followed| followed == key)) {
+            return None;
+        }
+        FOLLOWED.with_borrow_mut(|keys| keys.push(key.to_owned()));
+        let color = self.resolve(id);
+        FOLLOWED.with_borrow_mut(|keys| keys.pop());
+        color
     }
 
     /// `ColorThemeData.defines`: the theme file or a customization sets the color, `"default"` unsets it.
@@ -511,7 +596,7 @@ impl Theme {
         let editor = self.color("editor.background");
         // `flattenTabBackground`, emitted only while the theme does not define the action color.
         let action = |modern_action: &str, focused: &str, unfocused: &str, modern: &[&str]| {
-            let flattened = |color: Option<Rgba>| color.filter(|_| !self.defines(modern_action)).map(|color| editor.map_or(color, |editor| make_opaque(color, editor)));
+            let flattened = |color: Option<Rgba>| color.filter(|_| !self.defines(modern_action)).map(|color| editor.map_or(color, |editor| self.flattened(color, editor)));
             let focused_value = flattened(self.legacy_tab_color(focused, modern, &[])).or_else(|| self.color(modern_action));
             match active_group {
                 true => focused_value,
@@ -587,25 +672,39 @@ impl Theme {
         self.extension_colors = Arc::new(extension_colors(extensions));
     }
 
+    /// The color ids that colorExtensionPoint.ts adds to the color registry.
+    pub fn extension_color_ids(&self) -> impl Iterator<Item = &str> {
+        self.extension_colors.keys().map(String::as_str)
+    }
+
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
     /// `[theme id]` block matching this theme, with the token rules appended after the theme's own.
     pub fn set_customizations(&mut self, colors: &Value, token_colors: &Value) {
-        self.custom_colors.clear();
-        for colors in [Some(colors.clone()), self.theme_specific(colors)].into_iter().flatten() {
-            for (key, value) in colors.as_object().into_iter().flatten() {
-                match value.as_str() {
-                    Some("default") => self.custom_colors.insert(key.clone(), None),
-                    // Color.fromHex: an unparsable value is red.
-                    Some(hex) => self.custom_colors.insert(key.clone(), Some(parse_hex(hex).unwrap_or(Rgba { r: 1., g: 0., b: 0., a: 1. }))),
-                    None => continue,
-                };
-            }
-        }
+        let custom_colors = self.color_customizations(colors);
+        self.custom_colors = custom_colors;
+        self.glass_window = self.glass_for(&self.custom_colors);
         let mut rules = self.token_rules.clone();
         for customizations in [Some(token_colors.clone()), self.theme_specific(token_colors)].into_iter().flatten() {
             custom_token_rules(&customizations, &mut rules);
         }
         self.tokens = crate::syntax::token_theme(self, &rules);
+    }
+
+    /// The theme's `custom_colors` for a `workbench.colorCustomizations` value: the settings' colors, then those of
+    /// every `[theme id]` block matching this theme.
+    fn color_customizations(&self, colors: &Value) -> HashMap<String, Option<Rgba>> {
+        let mut custom_colors = HashMap::new();
+        for colors in [Some(colors.clone()), self.theme_specific(colors)].into_iter().flatten() {
+            for (key, value) in colors.as_object().into_iter().flatten() {
+                match value.as_str() {
+                    Some("default") => custom_colors.insert(key.clone(), None),
+                    // Color.fromHex: an unparsable value is red.
+                    Some(hex) => custom_colors.insert(key.clone(), Some(parse_hex(hex).unwrap_or(Rgba { r: 1., g: 0., b: 0., a: 1. }))),
+                    None => continue,
+                };
+            }
+        }
+        custom_colors
     }
 
     /// `setCustomSemanticTokenColors`: `editor.semanticTokenColorCustomizations` after the theme's rules, over the
@@ -647,23 +746,24 @@ impl Theme {
     }
 
     fn is_theme_scope_match(&self, theme_id: &str) -> bool {
-        let id = &self.settings_id;
-        let (starts, ends) = (theme_id.starts_with('*'), theme_id.ends_with('*'));
-        theme_id == id
-            || (starts && ends && theme_id.len() >= 2 && id.contains(&theme_id[1..theme_id.len() - 1]))
-            || (ends && id.starts_with(&theme_id[..theme_id.len() - 1]))
-            || (starts && id.ends_with(&theme_id[1..]))
+        theme_scope_matches(theme_id, &self.settings_id)
     }
 
-    /// titlebarPart.ts `updateStyles` `makeOpaque`: `key` over `WORKBENCH_BACKGROUND` of the theme's kind.
-    pub fn opaque_on_workbench(&self, key: &str) -> Option<Rgba> {
+    /// The color `key` paints on the workbench background: `titlebarPart.ts updateStyles` runs it through `makeOpaque`
+    /// over `WORKBENCH_BACKGROUND` of the theme's kind, unless the theme is glass and keeps the alpha (`color` applies
+    /// `window.glass.opacity`). An opaque theme composites what the theme resolved, before the opacity rounding.
+    pub fn on_workbench(&self, key: &str) -> Option<Rgba> {
         let workbench = match self.kind {
             ThemeKind::Light => "#F3F3F3",
             ThemeKind::HighContrastLight => "#FFFFFF",
             ThemeKind::HighContrastDark => "#000000",
             ThemeKind::Dark => "#252526",
         };
-        Some(make_opaque(self.resolve(key)?, parse_hex(workbench).expect("a hex color")))
+        if self.glass() {
+            self.color(key)
+        } else {
+            Some(make_opaque(self.resolve(key)?, parse_hex(workbench).expect("a hex color")))
+        }
     }
 
     fn evaluate(&self, value: &ColorValue) -> Option<Rgba> {
@@ -675,7 +775,15 @@ impl Theme {
             ColorValue::Opacity(inner, opacity) => self.evaluate(inner).map(|color| Rgba { a: *opacity, ..color }),
             ColorValue::Darken(inner, factor) => self.evaluate(inner).map(|color| darken(color, *factor)),
             ColorValue::Lighten(inner, factor) => self.evaluate(inner).map(|color| lighten(color, *factor)),
-            ColorValue::Opaque(inner, background) => Some(make_opaque(self.evaluate(inner)?, self.evaluate(background)?)),
+            ColorValue::Opaque(inner, background) => {
+                let color = self.evaluate(inner)?;
+                // A glass theme keeps the alpha (`flattened`): the tab action backgrounds let the desktop through.
+                if self.glass() {
+                    Some(color)
+                } else {
+                    Some(make_opaque(color, self.evaluate(background)?))
+                }
+            }
             ColorValue::LessProminent(inner, background, factor, transparency) => {
                 let color = self.evaluate(inner)?;
                 let Some(background) = self.evaluate(background) else {
@@ -687,6 +795,16 @@ impl Theme {
             ColorValue::ThemeColor(key) => self.theme_color(key),
         }
     }
+}
+
+/// `getThemeSpecificColors`'s `IsThemeScopeMatch`: whether one theme id of a `[theme id]` block matches `settings_id`,
+/// with `*` wildcards at either end (`[a][b]` blocks split into their ids first).
+pub(crate) fn theme_scope_matches(theme_id: &str, settings_id: &str) -> bool {
+    let (starts, ends) = (theme_id.starts_with('*'), theme_id.ends_with('*'));
+    theme_id == settings_id
+        || (starts && ends && theme_id.len() >= 2 && settings_id.contains(&theme_id[1..theme_id.len() - 1]))
+        || (ends && settings_id.starts_with(&theme_id[..theme_id.len() - 1]))
+        || (starts && settings_id.ends_with(&theme_id[1..]))
 }
 
 /// `addCustomTokenColors`: the groups (`comments`, `strings`, ...) as their scopes first, so `textMateRules` override them.
@@ -1056,6 +1174,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "editorIndentGuide.background1" => (Key("editorIndentGuide.background"), Key("editorIndentGuide.background"), Key("editorIndentGuide.background")),
         "editorIndentGuide.activeBackground" => (Key("editorWhitespace.foreground"), Key("editorWhitespace.foreground"), Key("editorWhitespace.foreground")),
         "editorIndentGuide.activeBackground1" => (Key("editorIndentGuide.activeBackground"), Key("editorIndentGuide.activeBackground"), Key("editorIndentGuide.activeBackground")),
+        "editorRuler.foreground" => (Hex("#5A5A5A"), Hex("#D3D3D3"), Hex("#FFFFFF")),
         "editorOverviewRuler.border" => (Hex("#7f7f7f4d"), Hex("#7f7f7f4d"), Hex("#7f7f7f4d")),
         "editorOverviewRuler.selectionHighlightForeground" => (Hex("#A0A0A0CC"), Hex("#A0A0A0CC"), Hex("#A0A0A0CC")),
         "editorOverviewRuler.findMatchForeground" => (Hex("#d186167e"), Hex("#d186167e"), Hex("#AB5A00")),
@@ -1502,6 +1621,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorIndentGuide.background1" => Key("editorIndentGuide.background"),
         "editorIndentGuide.activeBackground" => Key("editorWhitespace.foreground"),
         "editorIndentGuide.activeBackground1" => Key("editorIndentGuide.activeBackground"),
+        "editorRuler.foreground" => Hex("#292929"),
         "editorOverviewRuler.border" => Hex("#666666"),
         "editorOverviewRuler.selectionHighlightForeground" => Hex("#A0A0A0CC"),
         "editorOverviewRuler.findMatchForeground" => Hex("#AB5A00"),
@@ -1977,6 +2097,91 @@ mod tests {
         assert_eq!(load_theme(extensions, "Fixture Legacy").unwrap().kind, ThemeKind::Dark);
     }
 
+    /// A translucent `modernUI.shellBackground` asks for a glass window: `Theme::glass` turns the window's background
+    /// appearance to `Blurred` (main.rs) and `Theme::flattened` keeps the theme's alpha where opaque themes composite it
+    /// (`on_workbench`, the title bar's `makeOpaque` upstream).
+    #[test]
+    fn a_translucent_shell_background_asks_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        assert!(!theme.glass(), "2026 Dark's shell background is opaque");
+        let editor = theme.color("editor.background").unwrap();
+        let tabs = parse_hex("#12161E59").unwrap();
+        assert_eq!(hex(theme.flattened(tabs, editor)), hex(make_opaque(tabs, editor)), "an opaque theme composites the tab strip as before");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "editorGroupHeader.tabsBackground": "#12161E59" }), &json!({}));
+        assert!(theme.glass(), "a translucent shell background asks for glass");
+        assert_eq!(hex(theme.color("modernUI.shellBackground").unwrap()), "#0e1116a6");
+        assert_eq!(hex(theme.flattened(tabs, editor)), "#12161e59", "glass keeps the tab strip's alpha");
+        theme.set_customizations(&json!({}), &json!({}));
+        assert!(!theme.glass(), "without the customization the theme is opaque again");
+    }
+
+    /// `glass_for` decides on the alpha `color` paints: `#112233FE` rounds to 1.00 at two decimals, so the shell
+    /// paints opaque and asks for no glass; the next step down still paints translucent.
+    #[test]
+    fn a_shell_alpha_that_paints_opaque_does_not_ask_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#112233FE" }), &json!({}));
+        assert_eq!(hex(theme.color("modernUI.shellBackground").unwrap()), "#112233ff");
+        assert!(!theme.glass(), "the painted alpha is opaque, so the shell asks for no glass");
+        assert!(!theme.glass_with_customizations(&json!({ "modernUI.shellBackground": "#112233FE" })));
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#112233FD" }), &json!({}));
+        assert!(theme.glass(), "a painted alpha below 1 still asks for glass");
+        assert!(theme.glass_with_customizations(&json!({ "modernUI.shellBackground": "#112233FD" })));
+    }
+
+    /// Only a `modernUI.shellBackground` written out asks for glass: a translucent `titleBar.activeBackground` that the
+    /// shell color inherits from is composited on the workbench as upstream `makeOpaque` does.
+    #[test]
+    fn a_translucent_title_bar_alone_does_not_ask_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "titleBar.activeBackground": "#FF000080" }), &json!({}));
+        assert!(!theme.glass(), "the inherited shell color does not make the window glass");
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), hex(make_opaque(parse_hex("#FF000080").unwrap(), parse_hex("#252526").unwrap())));
+    }
+
+    /// `window.glass.opacity` scales the alpha of the colors a glass theme paints; opaque colors and opaque themes keep
+    /// the theme's own.
+    #[test]
+    fn glass_opacity_scales_the_translucent_colors() {
+        let mut theme = builtin_theme("Dark 2026");
+        let foreground = theme.color("foreground").unwrap();
+        theme.set_glass_opacity(0.5);
+        assert_eq!(hex(theme.color("foreground").unwrap()), hex(foreground), "an opaque theme ignores the opacity");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "editor.background": "#0E1116B8" }), &json!({}));
+        theme.set_glass_opacity(1.);
+        assert_eq!(hex(theme.color("editor.background").unwrap()), "#0e1116b8");
+        theme.set_glass_opacity(0.5);
+        assert_eq!(hex(theme.color("editor.background").unwrap()), "#0e11165c", "half of the theme's 0.72 alpha");
+        assert_eq!(hex(theme.color("foreground").unwrap()), hex(foreground), "opaque colors stay opaque");
+    }
+
+    /// An opaque theme composites what the theme resolved, before `color`'s two-decimal alpha rounding: alpha 81 is
+    /// the regression case (rounding alpha first turned `#931212` into `#941212`). A glass theme keeps the alpha and
+    /// `window.glass.opacity` scales it.
+    #[test]
+    fn on_workbench_composites_the_theme_color_for_an_opaque_theme() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "titleBar.activeBackground": "#FF000081" }), &json!({}));
+        assert!(!theme.glass());
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), "#931212ff");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "titleBar.activeBackground": "#FF000080" }), &json!({}));
+        assert!(theme.glass());
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), "#ff000080");
+    }
+
+    /// The Modern UI tab action backgrounds derive from the tab background over the editor (`ColorValue::Opaque`):
+    /// a glass theme keeps their alpha with no legacy tab color customization, an opaque theme composites them.
+    #[test]
+    fn tab_action_backgrounds_follow_the_glass() {
+        let colors = json!({ "editor.background": "#000000", "modernEditorTab.activeBackground": "#FFFFFF80" });
+        let opaque = theme_with_colors(colors.clone(), json!({}));
+        assert!(!opaque.glass());
+        assert_eq!(opaque.color("modernEditorTab.activeActionBackground").map(hex).as_deref(), Some("#808080ff"), "an opaque theme composites over the editor");
+        let glass = theme_with_colors(colors, json!({ "modernUI.shellBackground": "#0E1116A6" }));
+        assert!(glass.glass());
+        assert_eq!(glass.color("modernEditorTab.activeActionBackground").map(hex).as_deref(), Some("#ffffff80"), "glass keeps the tab background's alpha");
+    }
+
     /// The reference's hovered inactive tab under Dark Modern: `color(srgb 0.20651 ...)`, foreground 6% over #2B2B2B.
     #[test]
     fn color_mix_matches_the_reference_tab_hover_fill() {
@@ -2032,6 +2237,30 @@ mod tests {
         assert_eq!(hex(darken(color("#3794ff80"), 0.3)), "#0065d980");
     }
 
+    /// The webviews get every contributed color, so one that names itself, or the first of a very long row, must not end
+    /// the app. `editorInlayHint.foreground` names itself through a core color, whose default it is.
+    #[test]
+    fn contributed_colors_that_name_each_other_have_no_color() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        let color = |id: &str, default: &str| json!({ "id": id, "description": "", "defaults": { "dark": default, "light": default } });
+        let mut colors = vec![
+            color("ext.itself", "ext.itself"),
+            color("ext.one", "ext.two"),
+            color("ext.two", "ext.one"),
+            color("ext.chain", "ext.end"),
+            color("ext.end", "#010203"),
+            color("editorInlayHint.foreground", "editorInlayHint.typeForeground"),
+        ];
+        colors.extend((0..20_000).map(|index| color(&format!("ext.far{index}"), &format!("ext.far{}", index + 1))));
+        extension.description = Arc::new(json!({ "contributes": { "colors": colors } }));
+        let theme = load_theme(&[defaults, extension], "Dark Modern").unwrap();
+        for id in ["ext.itself", "ext.one", "ext.two", "editorInlayHint.foreground", "editorInlayHint.typeForeground", "ext.far0"] {
+            assert_eq!(theme.color(id), None, "{id}");
+        }
+        assert_eq!(theme.color("ext.chain").map(hex).as_deref(), Some("#010203ff"));
+    }
+
     /// colorExtensionPoint.ts: git's `gitDecoration.modifiedResourceForeground` default for dark themes, and a default
     /// naming another color resolves through it.
     #[test]
@@ -2041,6 +2270,27 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
+    }
+
+    /// colorExtensionPoint.ts: `defaults.highContrast ?? defaults.dark` and `defaults.highContrastLight ?? defaults.light`.
+    #[test]
+    fn a_contributed_color_without_high_contrast_defaults_takes_the_dark_and_light_ones() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        extension.description = Arc::new(json!({ "contributes": { "colors": [
+            { "id": "ext.plain", "description": "", "defaults": { "dark": "#010203", "light": "#040506" } },
+            { "id": "ext.own", "description": "", "defaults": { "dark": "#010203", "light": "#040506", "highContrast": "#070809", "highContrastLight": "#0a0b0c" } },
+        ] } }));
+        for (id, plain, own) in [
+            ("Dark Modern", "#010203ff", "#010203ff"),
+            ("Light Modern", "#040506ff", "#040506ff"),
+            ("Default High Contrast", "#010203ff", "#070809ff"),
+            ("Default High Contrast Light", "#040506ff", "#0a0b0cff"),
+        ] {
+            let theme = load_theme(&[defaults.clone(), extension.clone()], id).unwrap();
+            assert_eq!(theme.color("ext.plain").map(hex).as_deref(), Some(plain), "{id}");
+            assert_eq!(theme.color("ext.own").map(hex).as_deref(), Some(own), "{id}");
+        }
     }
 
     // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).
@@ -2103,6 +2353,7 @@ mod tests {
             ("Default High Contrast", "editorLineNumber.activeForeground", "#f38518ff"),
             ("Default High Contrast", "editor.wordHighlightTextBorder", "#f38518ff"),
             ("Default High Contrast", "editorOverviewRuler.border", "#7f7f7f4d"),
+            ("Default High Contrast", "editorRuler.foreground", "#ffffffff"),
             ("Default High Contrast", "editorLineNumber.foreground", "#ffffffff"),
             ("Default High Contrast", "breadcrumb.foreground", "#ffffffcc"),
             ("Dark Modern", "breadcrumb.focusForeground", "#e0e0e0ff"),

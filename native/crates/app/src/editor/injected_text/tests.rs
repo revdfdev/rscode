@@ -56,6 +56,19 @@ fn a_hover_takes_the_char_under_the_mouse() {
 }
 
 #[test]
+fn hidden_text_takes_no_room() {
+    // `t('ab')` with "xyz" drawn in place of the hidden "ab".
+    let layout = LineLayout::new("t('ab')", 4, [(3, 3., "xyz")]).hiding(vec![Range { start: 3, end: 5 }]);
+    assert_eq!((layout.char_x(3), layout.x(5), layout.width()), (6., 6., 8.));
+    assert_eq!(layout.injection_x().collect::<Vec<_>>(), [(0, 3.)]);
+    assert_eq!(layout.range(3, 5), (6., 6.));
+    // A click on the drawn text goes to the hidden text's start, one right of it to the first char shown after it.
+    assert_eq!((layout.column_at(4.), layout.column_at(6.2), layout.column_at(6.8)), (3, 5, 6));
+    // A hover on the drawn text takes the hidden text's start, one after it the char under the mouse.
+    assert_eq!((layout.model_x(4.), layout.model_x(6.5), layout.model_x(9.)), (3., 5.5, 8.));
+}
+
+#[test]
 fn tab_stops_count_the_injected_chars() {
     // viewLineRenderer.ts `_renderLine` over "a" + "xy" + "\tb": the tab reaches visible column 4 from 3, one column.
     let layout = LineLayout::new("a\tb", 4, [(1, 2.5, "xy")]);

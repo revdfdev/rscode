@@ -270,3 +270,61 @@ fn on_type_cancels_pending_edits_when_format_on_type_is_disabled(cx: &mut TestAp
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x=1;\nnext");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `TextModelCancellationTokenSource`: the edits of a formatter that answers once its file is closed go nowhere, not into
+/// the file opened again either.
+#[gpui::test]
+fn a_formatter_that_answers_for_a_closed_file_changes_nothing(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, receiver) = open("closed", "a=1", "{}", cx);
+    register(&workbench, DOCUMENT, vec![json!(1), json!("*"), json!({ "value": "a.b" }), json!("B")], cx);
+    let format_and_close = |cx: &mut VisualTestContext| {
+        run(&workbench, "editor.action.formatDocument", vec![], cx);
+        run(&workbench, "workbench.action.closeActiveEditor", vec![], cx);
+        workbench.update(cx, |workbench, _| {
+            workbench.editors.release_models(std::time::Instant::now());
+            assert!(workbench.editors.model("file", &dir.join("a.txt")).is_none(), "the file is closed");
+        });
+    };
+    let edits = json!([edit(1, 1, 4, "a = 1")]);
+    format_and_close(cx);
+    assert_eq!(answer(&receiver, "$provideDocumentFormattingEdits", edits.clone(), cx), [1]);
+
+    let open_file = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    open_file(cx);
+    format_and_close(cx);
+    std::fs::write(dir.join("a.txt"), "b=2").unwrap();
+    open_file(cx);
+    assert_eq!(answer(&receiver, "$provideDocumentFormattingEdits", edits, cx), [1]);
+    assert_eq!(text(&workbench, cx), "b=2");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn format_on_save_in_diff_editor_syncs_active_selection_before_sending_to_host(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, receiver) = open("save-diff-sync", "line 1\nline 2\nline 3\nline 4", r#"{ "editor.formatOnSave": true }"#, cx);
+    let orig = dir.join("orig.txt");
+    std::fs::write(&orig, "line 1").unwrap();
+    register(&workbench, DOCUMENT, vec![json!(1), json!("*"), json!({ "value": "a.b" }), json!("B")], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let original = crate::diff_editor::Side { scheme: "file".into(), path: orig.clone() };
+        let modified = crate::diff_editor::Side { scheme: "file".into(), path: dir.join("a.txt") };
+        workbench.show_diff_editor(original, modified, None, None, &Value::Null, window, cx);
+    });
+    cx.run_until_parked();
+    run(&workbench, "cursorBottom", vec![], cx);
+    run(&workbench, "type", vec![json!({ "text": " " })], cx);
+    let before = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!(before.line, 3);
+    run(&workbench, "workbench.action.files.save", vec![], cx);
+    let shrink = json!({
+        "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 4, "endColumn": 8 },
+        "text": "formatted",
+    });
+    let asked = answer(&receiver, "$provideDocumentFormattingEdits", json!([shrink]), cx);
+    assert_eq!(asked, [1]);
+    assert_eq!(text(&workbench, cx), "formatted");
+    let after = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!(after.line, 0);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "formatted");
+    std::fs::remove_dir_all(dir).unwrap();
+}

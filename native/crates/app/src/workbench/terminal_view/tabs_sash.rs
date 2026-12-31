@@ -187,7 +187,7 @@ impl Workbench {
         for group in &view.groups {
             let split = if group.instances.len() > 1 { SPLIT_ANNOTATION_WIDTH } else { 0. };
             for instance in group.instances.iter().filter_map(|&id| view.instance(id)) {
-                let label = format!("{}{}", instance.title(), self.terminal_description(instance));
+                let label = format!("{}{}", self.terminal_title(instance), self.terminal_description(instance));
                 let status = if instance.statuses.is_empty() { 0. } else { STATUS_ICON_WIDTH };
                 ideal = ideal.max(text_width(&label, 13., FontWeight::NORMAL, window) + LABEL_ADDITIONAL_WIDTH + split + status);
             }

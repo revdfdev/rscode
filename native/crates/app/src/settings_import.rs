@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use config::configuration::Configuration;
 use config::json::{self, ParseOptions, Segment};
-use config::json_edit::{apply_edits, set_property};
+use config::json_edit::{apply_edits, set_property, try_set_property};
 use config::service::{formatting_options, write_user_data_file};
 use serde_json::{Map, Value};
 
@@ -232,7 +232,7 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         let mut text = std::fs::read_to_string(target.settings).unwrap_or_else(|_| "{}".into());
         let options = formatting_options(&text, configuration, target.settings);
         for (key, value) in &import.settings {
-            let edits = set_property(&text, &[Segment::Key(key.clone())], Some(value), &options);
+            let edits = try_set_property(&text, &[Segment::Key(key.clone())], Some(value), &options)?;
             text = apply_edits(&text, &edits);
             written.settings += 1;
         }
@@ -252,7 +252,7 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         let options = formatting_options(&text, configuration, target.keybindings);
         for entry in import.keybindings.iter().filter(|entry| !existing.contains(entry)) {
             // jsonEdit.ts appends with index -1; the port's index is clamped to the array's length.
-            let edits = set_property(&text, &[Segment::Index(usize::MAX)], Some(entry), &options);
+            let edits = try_set_property(&text, &[Segment::Index(usize::MAX)], Some(entry), &options)?;
             text = apply_edits(&text, &edits);
             written.keybindings += 1;
         }

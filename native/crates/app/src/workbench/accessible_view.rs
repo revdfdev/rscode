@@ -594,18 +594,10 @@ impl Workbench {
     /// `_accessibleViewHelpDialogContent`.
     fn accessible_view_help_dialog_content(&self, provider: Provider) -> String {
         let mut hint = localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#intro"), "In the accessible view, you can:\n").into_owned();
+        hint += &format!(" - {}\n", localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewNextPreviousHint", "Show the next item{0} or previous item{1}.", &["<keybinding:editor.action.accessibleViewNext>", "<keybinding:editor.action.accessibleViewPrevious>"]));
+        hint += &format!(" - {}\n", localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#toolbar"), "Navigate to the toolbar (Shift+Tab)."));
         if matches!(provider, Provider::Notification(_)) {
-            hint += " - ";
-            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#notificationLinks"), "If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it.");
-            hint.push('\n');
-            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#toolbar"), "Navigate to the toolbar (Shift+Tab).");
-            hint.push('\n');
-            hint += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewNextPreviousHint", "Show the next item{0} or previous item{1}.", &["<keybinding:editor.action.accessibleViewNext>", "<keybinding:editor.action.accessibleViewPrevious>"]);
-            hint.push('\n');
-        }
-        hint += " - Navigate to the toolbar (Shift+Tab).\n";
-        if matches!(provider, Provider::Notification(_)) {
-            hint += " - If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it.\n";
+            hint += &format!(" - {}\n", localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#notificationLinks"), "If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it."));
         }
         hint
     }

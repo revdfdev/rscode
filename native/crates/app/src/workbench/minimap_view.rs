@@ -470,11 +470,13 @@ impl Workbench {
         let renderer = CharRenderer::create(info.scale);
         let token_colors = crate::syntax::Tokenization::minimap_colors(&self.theme);
         let mut lines = self.minimap.lines.borrow_mut();
-        let rendered = render_lines(info, layout, &renderer, &colors, tab_size, lines.as_ref(), |minimap_line| {
+        let Some(rendered) = render_lines(info, layout, &renderer, &colors, tab_size, lines.as_ref(), |minimap_line| {
             let view_line = sampled_view_line(sampling, minimap_line);
             let index = editor.model_line(view_line - 1);
-            editor.view_line_minimap_data(view_line - 1, document.tokens.minimap_runs(&self.theme, &token_colors, &document.lines, index))
-        });
+            editor.view_line_minimap_data(view_line - 1, document.tokens.minimap_runs(&self.theme, &token_colors, &document.lines, index), crate::editor::minimap::drawn_chars(info))
+        }) else {
+            return self.minimap.image.borrow().as_ref().expect("cached lines have a minimap image").clone();
+        };
         let (width, height, mut data) = (rendered.image.width, rendered.image.height, rendered.image.data.clone());
         *lines = Some(rendered);
         // RenderImage holds BGRA.
@@ -551,7 +553,7 @@ impl Workbench {
             }
         }
         let tab_size = editor.document().indentation.tab_size;
-        let mut fills = decoration_fills(info, layout, self.theme.color("minimap.selectionHighlight"), &selections, &decorations, tab_size, |minimap_line| editor.view_line_text(sampled_view_line(sampling, minimap_line) - 1));
+        let mut fills = decoration_fills(info, layout, self.theme.color("minimap.selectionHighlight"), &selections, &decorations, tab_size, |minimap_line| editor.view_line_text_prefix(sampled_view_line(sampling, minimap_line) - 1, crate::editor::minimap::drawn_chars(info)));
         // minimap.ts `_renderDecorationsHighlights` for `MinimapPosition.Gutter` (the quick diff's and coverage's): 2px
         // at x 2, in start line order.
         let mut gutter_lines = self.quick_diff_minimap_lines(editor);

@@ -61,7 +61,7 @@ fn the_editor_menu_moves_the_cursor_to_the_pointer_unless_a_selection_holds_it(c
     let (_dir, workbench, cx) = workbench_with("editor-menu", &["a.txt"], cx);
     let pointer = point(px(400.), px(200.));
     workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_context_menu(1, 3.2, pointer, window, cx));
-    assert_eq!(menu_titles(&workbench, cx), ["(Go to Definition)", "(Go to Declaration)", "(Go to Type Definition)", "(Go to Implementations)", "(Go to References)", "Peek >", "---", "Change All Occurrences", "Refactor...", "---", "Cut", "Copy", "Paste", "---", "Command Palette..."]);
+    assert_eq!(menu_titles(&workbench, cx), ["(Go to Definition)", "(Go to Declaration)", "(Go to Type Definition)", "(Go to Implementations)", "(Go to References)", "Peek >", "---", "Change All Occurrences", "Refactor...", "Toggle Block Comment Around Lines", "---", "Cut", "Copy", "Paste", "---", "Command Palette..."]);
     let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
     assert_eq!(selections(cx), [Selection::caret(Position::new(1, 3))]);
     cx.simulate_keystrokes("escape");
@@ -179,7 +179,7 @@ fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext)
 }
 
 /// multiEditorTabsControl.ts: a double click on the tabs container itself opens a pinned untitled editor after the last
-/// tab (rscode#908); one on a tab only pins it.
+/// tab (rscode#908); one on a tab opens nothing (it pins a preview, or toggles the group sizes, rscode#2027).
 #[gpui::test]
 fn a_double_click_on_the_tab_bar_opens_an_untitled_editor_at_its_end(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-bar-double-click", &["a.txt", "b.txt"], cx);
@@ -352,7 +352,7 @@ fn shift_f10_shows_the_editor_menu_below_the_cursor_without_moving_it(cx: &mut T
     let cursor = Selection::caret(Position::new(1, 3));
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![cursor]));
     workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("editor.action.showContextMenu", vec![], window, cx));
-    assert_eq!(menu_titles(&workbench, cx), ["(Go to Definition)", "(Go to Declaration)", "(Go to Type Definition)", "(Go to Implementations)", "(Go to References)", "Peek >", "---", "Change All Occurrences", "Refactor...", "---", "Cut", "Copy", "Paste", "---", "Command Palette..."]);
+    assert_eq!(menu_titles(&workbench, cx), ["(Go to Definition)", "(Go to Declaration)", "(Go to Type Definition)", "(Go to Implementations)", "(Go to References)", "Peek >", "---", "Change All Occurrences", "Refactor...", "Toggle Block Comment Around Lines", "---", "Cut", "Copy", "Paste", "---", "Command Palette..."]);
     let (origin, anchor, selections) = workbench.update_in(cx, |workbench, window, _| (workbench.context_menu.as_ref().unwrap().levels[0].origin, workbench.cursor_anchor(window).unwrap(), workbench.editors.active().unwrap().selections.clone()));
     assert_eq!(selections, [cursor]);
     assert!(origin.x >= anchor.x - px(1.) && origin.y >= anchor.y - px(1.), "{origin:?} at {anchor:?}");
@@ -395,7 +395,7 @@ fn the_floating_menu_shows_contributed_editor_content_items(cx: &mut TestAppCont
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let commands = workbench.update_in(cx, |workbench, window, _| {
-        workbench.floating_menu_actions(workbench.editors.active().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>()
+        workbench.floating_menu_actions(workbench.editors.active().unwrap(), &workbench.key_context(window)).into_iter().map(|action| action.command).collect::<Vec<_>>()
     });
     assert_eq!(commands, ["content.txt"]);
     std::fs::remove_dir_all(dir).unwrap();

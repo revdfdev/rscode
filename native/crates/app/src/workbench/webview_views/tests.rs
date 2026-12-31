@@ -106,3 +106,37 @@ fn a_webview_view_resolves_again_after_a_host_restart(cx: &mut TestAppContext) {
     assert_eq!(pages(cx), [(second[0].clone(), "new".to_owned())]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// mainThreadWebviewViews.ts `webviewView.onDispose`: a view whose `when` turns false loses its pane, so the extension
+/// hears it hide, then `$disposeWebviewView`, and the next show resolves a new webview. A hidden side bar only hides it.
+#[gpui::test]
+fn a_webview_view_is_disposed_when_its_when_turns_false(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = webview_view_window(cx, "dispose");
+    register_provider(&workbench, cx);
+    let run = |command: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx)));
+        draw(cx);
+    };
+    let messages = || {
+        let methods = ["$resolveWebviewView", "$onDidChangeWebviewViewVisibility", "$disposeWebviewView"];
+        receiver.try_iter().filter(|message| methods.contains(&message.method)).map(|message| (message.method, message.args[0].clone(), message.args.get(1).cloned().unwrap_or(Value::Null))).collect::<Vec<_>>()
+    };
+    let first = json!("webview-view-1");
+    run("_setContext", vec![json!("test.show"), json!(true)], cx);
+    run("test.web.focus", Vec::new(), cx);
+    assert_eq!(messages(), [("$resolveWebviewView", first.clone(), json!("test.web"))]);
+
+    run("workbench.action.toggleSidebarVisibility", Vec::new(), cx);
+    run("workbench.action.toggleSidebarVisibility", Vec::new(), cx);
+    let shown = |visible: bool| ("$onDidChangeWebviewViewVisibility", first.clone(), json!(visible));
+    assert_eq!(messages(), [shown(false), shown(true)], "the pane stays, so the webview does too");
+
+    run("_setContext", vec![json!("test.show"), json!(false)], cx);
+    assert_eq!(messages(), [shown(false), ("$disposeWebviewView", first, Value::Null)]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.len()), 0, "the webview goes with the pane");
+
+    run("_setContext", vec![json!("test.show"), json!(true)], cx);
+    run("test.web.focus", Vec::new(), cx);
+    assert_eq!(messages(), [("$resolveWebviewView", json!("webview-view-2"), json!("test.web"))]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

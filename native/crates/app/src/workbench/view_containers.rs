@@ -350,7 +350,7 @@ impl Workbench {
                     return workbench.execute_command(container, Vec::new(), window, cx);
                 }
                 match view {
-                    "workbench.view.search" => workbench.focus_search_input(super::search_view::SearchField::Query, true, window, cx),
+                    "workbench.view.search" => workbench.focus_search_view(window, cx),
                     "workbench.scm" => window.focus(&workbench.scm.input_focus.clone(), cx),
                     _ => {}
                 }

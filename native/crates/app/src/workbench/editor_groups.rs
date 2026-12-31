@@ -701,7 +701,8 @@ impl Workbench {
         self.activate_group(group);
         self.editors_changed(cx);
         // editorGroupView.ts `focus` focuses the active pane: a webview editor focuses its webview.
-        let webview = self.editors.active().and_then(|editor| self.webview_panels.panels.iter().find(|panel| panel.shows(editor)));
+        // A media diff's active editor is its hidden text editor, which no preview shows over.
+        let webview = self.editors.active().and_then(|editor| self.webview_panels.panels.iter().find(|panel| panel.shows(editor))).or_else(|| self.active_media_panel());
         match webview.map(|panel| panel.handle.clone()) {
             Some(handle) => self.focus_webview_panel(&handle, window, cx),
             None => self.focus_editor_in_its_window(window, cx),
@@ -804,12 +805,12 @@ impl Workbench {
         self.with_group(source, |workbench| {
             let moved: Vec<_> = (0..workbench.editors.editors.len()).map(|_| workbench.editors.take_editor(0)).collect();
             workbench.with_group(target, |workbench| {
-                let active = workbench.editors.active_index();
+                let active = workbench.editors.active_tab_id();
                 for editor in moved {
                     workbench.insert_moved_editor(editor);
                 }
-                if let Some(active) = active {
-                    workbench.editors.activate(active);
+                if let Some(index) = workbench.editors.editors.iter().position(|editor| Some(editor.model_id) == active) {
+                    workbench.editors.activate(index);
                 }
             });
         });
@@ -1147,6 +1148,16 @@ impl Workbench {
         });
         if outermost {
             self.editor_groups.really_active = None;
+        }
+        // A macOS NativeView blocks the parent body's hitbox. Observe the press above the
+        // panel without consuming it, so AppKit still gives the same press and focus to WebKit.
+        // The text editor wheel guard must not consume the panel's scroll either (rscode#414).
+        #[cfg(target_os = "macos")]
+        if self.editors.group_active(group).is_some_and(|(editor, _)| editor.document().scheme == WEBVIEW_PANEL_SCHEME) {
+            return body.child(div().absolute().inset_0().capture_any_mouse_down(cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
+                workbench.activate_group(group);
+                workbench.editors_changed(cx);
+            })));
         }
         let workbench = cx.entity();
         let guard = canvas(

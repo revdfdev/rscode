@@ -362,6 +362,49 @@ fn close_group_merges_its_editors_into_the_most_recent_group(cx: &mut TestAppCon
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string(), "b.txt".to_string()]], 0));
 }
 
+/// multiEditorTabsControl.ts: a double click on a pinned tab toggles the group sizes per
+/// `workbench.editor.doubleClickTabToToggleEditorGroupSizes` (expand by default), instead of only pinning (rscode#2027).
+#[gpui::test]
+fn a_double_click_on_a_pinned_tab_toggles_the_group_sizes(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("double-click-tab-sizes", &["a.txt", "b.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    });
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
+    let sizes = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let grid = workbench.editor_groups.grid.as_ref().expect("two groups have a grid");
+            (grid.is_expanded(workbench.editors.id), grid.is_maximized())
+        })
+    };
+    let double_click_tab = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // Both groups draw an `editor-tab-0`; the last drawn (the second group, holding b.txt) is the one recorded.
+        let tab = cx.debug_bounds("editor-tab-0").expect("the second group's tab").center();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { position: tab, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position: tab, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count });
+        }
+        cx.run_until_parked();
+    };
+    assert_eq!(sizes(cx), (false, false));
+    double_click_tab(cx);
+    assert_eq!(sizes(cx), (true, false), "expand is the default");
+    double_click_tab(cx);
+    assert_eq!(sizes(cx), (false, false), "a second double click evens the groups again");
+    for (value, expected) in [("maximize", (false, true)), ("maximize", (false, false)), ("off", (false, false))] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.doubleClickTabToToggleEditorGroupSizes", "value": value }), cx).unwrap();
+        });
+        double_click_tab(cx);
+        assert_eq!(sizes(cx), expected, "{value}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn editor_layouts_add_and_merge_groups(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("layouts", &["a.txt"], cx);
@@ -968,6 +1011,70 @@ fn auto_lock_groups_locks_a_new_group_of_a_listed_editor(cx: &mut TestAppContext
     assert_eq!(locked, [false, true]);
 }
 
+/// editorGroupModel.ts `onConfigurationUpdated`: a changed setting places the next tab and picks the next active one.
+#[gpui::test]
+fn the_open_positioning_and_close_settings_apply_when_they_change(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("tab-position-settings", &[], cx);
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.open_file(dir.join("1.txt"), true, window, cx);
+        for (key, value) in [("workbench.editor.openPositioning", json!("first")), ("workbench.editor.focusRecentEditorAfterClose", json!(false))] {
+            workbench.update_configuration(&json!({ "target": 2, "key": key, "value": value }), cx).unwrap();
+        }
+        workbench.open_file(dir.join("2.txt"), true, window, cx);
+        workbench.open_file(dir.join("3.txt"), true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx).0, [["3.txt", "2.txt", "1.txt"]]);
+    // The most recent editor besides 2 is 3, its right neighbor is 1.
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.activate(1);
+        workbench.editors.close(1);
+        assert_eq!(workbench.editors.active().unwrap().document().name(), "1.txt");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `openPositioning` places the tabs the user opens: a restored group keeps its order and active tab, and a merge the
+/// target's active tab.
+#[gpui::test]
+fn a_restored_and_a_merged_group_keep_their_active_tab_with_first_positioning(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("restore-positioning", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update(cx, |workbench, _| workbench.editors.activate(0));
+    run(&workbench, "workbench.action.pinEditor", cx);
+    run(&workbench, "workbench.action.unpinEditor", cx);
+    let saved = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").map(str::to_owned).unwrap());
+    let state = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| (groups(workbench, cx).0, workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()));
+    let before = state(&workbench, cx);
+    assert_eq!(before, (vec![vec!["a.txt".to_owned(), "b.txt".to_owned(), "c.txt".to_owned()]], "a.txt".to_owned()));
+    let storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+    storage.lock().unwrap().set("memento/workbench.parts.editor", saved);
+    workbench.update(cx, |workbench, _| {
+        for index in (0..3).rev() {
+            workbench.editors.close(index);
+        }
+        workbench.editors.open_positioning = crate::editor::OpenPositioning::First;
+        workbench.restore_workspace_state(storage);
+        assert_eq!(workbench.editors.open_positioning, crate::editor::OpenPositioning::First, "for the next open");
+    });
+    assert_eq!(state(&workbench, cx), before);
+
+    let target = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        std::fs::write(dir.join("d.txt"), "").unwrap();
+        workbench.open_file(dir.join("d.txt"), true, window, cx);
+        let source = workbench.editor_group_id();
+        workbench.merge_group(source, target, window, cx);
+    });
+    assert_eq!(state(&workbench, cx).1, "a.txt");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editorGroupView.ts: with `workbench.editor.enablePreview` off a single click opens pinned, and turning it off
 /// (Toggle Keep Editors) pins the preview editor; a settings change turning it on again brings previews back.
 #[gpui::test]
@@ -1289,6 +1396,24 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     });
     assert!(matches!(highlights, crate::commands::Outcome::Pending(_)));
     assert!(matches!(symbols, crate::commands::Outcome::Pending(_)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// documentSymbols.ts reads its resource through `createModelReference`: a file no editor has open answers, one that
+/// does not exist fails.
+#[gpui::test]
+fn document_symbols_answer_for_a_file_that_is_not_open(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("closed-file-symbols", &["a.txt"], cx);
+    std::fs::write(dir.join("closed.json"), "{}").unwrap();
+    let mut symbols = |name: &str| {
+        let uri = exthost::scan::file_uri(&dir.join(name));
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx));
+        cx.run_until_parked();
+        let crate::commands::Outcome::Pending(mut symbols) = outcome else { panic!("reads the file first") };
+        symbols.try_recv().unwrap().expect("an answer")
+    };
+    assert_eq!(symbols("closed.json"), Ok(json!([])));
+    assert!(symbols("gone.json").is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1656,5 +1781,42 @@ fn restore_editors_off_leaves_the_stored_editors_closed(cx: &mut TestAppContext)
     assert_eq!(editors(&workbench, cx), 0, "nothing restored with the setting off");
     workbench.update(cx, |workbench, _| restore(workbench, true));
     assert_eq!(editors(&workbench, cx), 1, "the stored editor is back with the setting on");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A NativeView's hitbox blocks everything behind it, including the group body's capture
+/// handler. The first press must still activate the panel group and reach the view (rscode#414).
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_press_on_a_native_panel_activates_its_group(cx: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, MouseButton, Render, Window, div, point, prelude::*, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Panel(gpui::Entity<Workbench>, u32, Rc<Cell<bool>>);
+    impl Render for Panel {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.2.clone();
+            self.0.update(cx, |workbench, cx| {
+                workbench.swapped_group_body(self.1, |_, _, _| {
+                    div().relative().size_full().child(div().size_full().occlude().on_mouse_down(MouseButton::Left, move |_, _, _| pressed.set(true)))
+                }, window, cx)
+            })
+        }
+    }
+
+    let (dir, workbench, first) = workbench_with("native-panel", &["a.md"], cx);
+    let group = workbench.update_in(first, |workbench, window, cx| {
+        let args = [json!({ "id": "ext" }), json!("panel"), json!("preview"), json!({ "title": "Chat", "panelOptions": {}, "webviewOptions": {} }), json!({ "viewColumn": -2, "preserveFocus": true })];
+        drop(workbench.handle_webview_request("$createWebviewPanel", &args, window, cx));
+        let (group, _) = workbench.webview_editor_group("panel").unwrap();
+        assert_ne!(workbench.editors.id, group);
+        group
+    });
+    let pressed = Rc::new(Cell::new(false));
+    let (_, cx) = cx.add_window_view(|_, _| Panel(workbench.clone(), group, pressed.clone()));
+    cx.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, gpui::Modifiers::none());
+    assert!(pressed.get());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), group);
     std::fs::remove_dir_all(dir).unwrap();
 }

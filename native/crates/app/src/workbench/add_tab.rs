@@ -141,7 +141,7 @@ impl Workbench {
             let action = actions.remove(index);
             actions.insert(0, action);
         }
-        let description = recent_index.map(|_| "recently used");
+        let description = recent_index.map(|_| crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorAddTabControl#addTabRecentlyUsed"), "recently used"));
         let anchor = Bounds { origin: gpui::point(button.left() - px(margin_left), button.top()), size: button.size };
         self.show_add_tab_context_menu(actions, description, button, anchor, vec![json!({ "groupId": group })], window, cx);
     }

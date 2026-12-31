@@ -217,13 +217,10 @@ impl Installer<'_> {
     /// `installExtensions` with `getAllDepsAndPackExtensions`: what `id` brings along installs before it.
     fn install_dependencies_and_packs(&self, store: Option<&str>, id: &str, dependencies: &[String], pack: &[String], pre_release: bool) -> anyhow::Result<()> {
         let installed: Vec<ScannedExtension> = self.system.iter().cloned().chain(self.user.scan()?).collect();
-        let mut verified = Vec::new();
-        for extension in self.stores.dependencies_and_packs(store, id, dependencies, pack, &installed, pre_release)? {
-            let vsix = self.stores.download(&extension, Operation::Install, &self.downloads, self.verify_signature)?;
-            verified.push((extension, vsix));
-        }
-        for (extension, vsix) in verified {
-            self.user.install_gallery(&vsix, &extension).map_err(|error| anyhow::anyhow!("Error while installing extension {}: {error:#}", extension.id))?;
+        let extensions = self.stores.dependencies_and_packs(store, id, dependencies, pack, &installed, pre_release)?;
+        let vsixs = self.stores.download_all(&extensions, Operation::Install, &self.downloads, self.verify_signature)?;
+        for (extension, vsix) in extensions.iter().zip(vsixs) {
+            self.user.install_gallery(&vsix, extension).map_err(|error| anyhow::anyhow!("Error while installing extension {}: {error:#}", extension.id))?;
         }
         Ok(())
     }

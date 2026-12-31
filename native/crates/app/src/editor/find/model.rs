@@ -8,8 +8,8 @@ use super::replace_pattern::{ReplacePattern, parse_replace_string};
 use super::search::{FindMatch, SearchParams, find_matches_in_ranges, find_next_match, find_previous_match};
 use super::state::{FindState, FindStateChanged, MATCHES_LIMIT};
 use crate::editor::cursor::{last_position, line_len};
-use crate::editor::edit::{document_offset, document_position, track_decoration};
-use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, Selection, VerticalReveal, Viewport, end_of, text_between};
+use crate::editor::edit::{TextCursor, document_offset, document_position, track_decoration};
+use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, Selection, VerticalReveal, Viewport, end_of};
 
 /// `FindModelBoundToEditorModel` and the decorations it keeps.
 #[derive(Debug, Default)]
@@ -425,13 +425,13 @@ fn large_replace_all(editor: &mut OpenEditor, pattern: &ReplacePattern, matches:
     let lines = &document.lines;
     let end = last_position(lines);
     let mut text = String::new();
-    let mut copied_to = Position::default();
+    let mut read = TextCursor::new(lines, 0);
     for found in matches {
-        text.push_str(&text_between(lines, copied_to, found.range.start));
+        read.read_to(found.range.start, &mut text);
         text.push_str(&pattern.build(found.matches.as_deref(), preserve_case));
-        copied_to = found.range.end;
+        read.read_to(found.range.end, &mut String::new());
     }
-    text.push_str(&text_between(lines, copied_to, end));
+    read.read_to(end, &mut text);
     let selection = editor.selection();
     drop(document);
     editor.execute_edits(vec![(Position::default(), end, text, false)], Some(vec![selection]), REPLACE_ALL)

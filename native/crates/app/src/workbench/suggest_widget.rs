@@ -776,7 +776,7 @@ impl Workbench {
                 if let MenuAction::Command { id, title, .. } = action {
                     let keybinding = self.keybindings.resolver.lookup_primary_keybinding(&id, &context).map(|item| keybindings::label(&item.keybinding));
                     let label = match keybinding {
-                        Some(keybinding) => format!("{title} ({})", enter_and_escape_symbols(&keybinding)),
+                        Some(keybinding) => crate::nls::localize_args("vs/platform/actions/browser/menuEntryActionViewItem#content", "{0} ({1})", &[&title, &enter_and_escape_symbols(&keybinding)]),
                         None => title,
                     };
                     commands.push((id, label));

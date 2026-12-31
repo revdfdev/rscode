@@ -27,11 +27,12 @@ impl Workbench {
                 let workbench = workbench.clone();
                 move |bounds, window, cx| {
                     let (track, bar) = workbench.read(cx).terminal_scrollbar_at(id, bounds)?;
-                    // The probe of edgeScrollbar.ts' `elementFromPoint`, and the track while it shows.
-                    bar.needed.then(|| window.insert_hitbox(track, HitboxBehavior::Normal))
+                    // The probe of edgeScrollbar.ts' `elementFromPoint`, and the track while it shows; then the slider, whose hover
+                    // is read from its hitbox so the view draws again when it changes, not on every pointer move.
+                    bar.needed.then(|| (window.insert_hitbox(track, HitboxBehavior::Normal), window.insert_hitbox(grid::slider_bounds(track, bar), HitboxBehavior::Normal)))
                 }
             },
-            move |bounds, hitbox: Option<Hitbox>, window, cx| paint_terminal_scrollbar(workbench, id, bounds, hitbox, window, cx),
+            move |bounds, hitboxes: Option<(Hitbox, Hitbox)>, window, cx| paint_terminal_scrollbar(workbench, id, bounds, hitboxes, window, cx),
         )
         .absolute()
         .top_0()
@@ -95,8 +96,9 @@ impl Workbench {
     }
 }
 
-fn paint_terminal_scrollbar(workbench: Entity<Workbench>, id: u32, bounds: Bounds<Pixels>, hitbox: Option<Hitbox>, window: &mut Window, cx: &mut App) {
+fn paint_terminal_scrollbar(workbench: Entity<Workbench>, id: u32, bounds: Bounds<Pixels>, hitboxes: Option<(Hitbox, Hitbox)>, window: &mut Window, cx: &mut App) {
     let Some((track, bar)) = workbench.read(cx).terminal_scrollbar_at(id, bounds) else { return };
+    let (hitbox, slider_hitbox) = hitboxes.unzip();
     let edge = hitbox.clone().filter(|_| at_window_edge(track, window)).map(|probe| (track, probe, bar));
     workbench.update(cx, |workbench, _| workbench.note_edge_track(EdgeTarget::Terminal(id), edge));
     // Read when the event comes: a quick click can release before the frame that would see its drag.
@@ -124,7 +126,7 @@ fn paint_terminal_scrollbar(workbench: Entity<Workbench>, id: u32, bounds: Bound
     let Some(hitbox) = hitbox.filter(|_| shown) else { return };
     window.set_cursor_style(CursorStyle::Arrow, &hitbox);
     let slider = grid::slider_bounds(track, bar);
-    let painted_hover = slider.contains(&window.mouse_position());
+    let painted_hover = slider_hitbox.is_some_and(|slider| slider.is_hovered(window));
     let color = match (dragging, painted_hover) {
         (true, _) => colors[2],
         (false, true) => colors[1],

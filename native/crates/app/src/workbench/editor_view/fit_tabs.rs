@@ -405,3 +405,22 @@ fn fit_tabs_reapply_the_viewport_limit_when_the_rows_are_too_tall(cx: &mut TestA
     assert!(tabs.tab(1).top() >= tabs.tab(0).bottom());
     assert_eq!(tabs.tab(0).right(), px(300.));
 }
+
+/// After a label change, compute wrapping from the new labels even if the old ones filled their rows.
+#[gpui::test]
+fn wrapped_fit_tabs_remeasure_shorter_labels(cx: &mut TestAppContext) {
+    let mut tabs = Tabs::new("wrapped-label-format", &["a.ts", "b.ts"], cx);
+    for format in ["long", "default"] {
+        let settings = json!({
+            "workbench.editor.editorActionsLocation": "hidden",
+            "workbench.editor.wrapTabs": true,
+            "workbench.editor.labelFormat": format,
+        });
+        std::fs::write(tabs.dir.join("User/settings.json"), settings.to_string()).unwrap();
+        tabs.wb.update(tabs.cx, |wb, cx| wb.reload_changed_settings_files(cx));
+        tabs.layout(260.);
+        let [first, second] = [0, 1].map(|i| tabs.tab(i));
+        assert_eq!(tabs.cx.debug_bounds("tab-description-0").is_some(), format == "long");
+        assert_eq!(first.top() == second.top(), format == "default", "{format}: {first:?} {second:?}");
+    }
+}

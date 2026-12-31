@@ -110,7 +110,7 @@ impl Workbench {
                 1 => UndoElement::Model(elements.pop().expect("one element")),
                 _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
             };
-            undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
+            undo_redo.borrow_mut().push(label.map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/bulkEditService#workspaceEdit"), "Workspace Edit").into_owned(), str::to_owned), element.resources(), undo_group, 0, false, element);
         }
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         for (scheme, ref path, replaces, eol) in tasks {
@@ -120,7 +120,7 @@ impl Workbench {
             let change = if in_active_editor && replaces.iter().any(|replace| replace.3) {
                 let templates: Vec<String> = replaces.iter().map(|&(_, _, text, is_snippet, _, _)| if is_snippet { text.to_string() } else { escape_snippet(text) }).collect();
                 let snippets: Vec<_> = replaces.iter().zip(&templates).map(|(&(start, end, _, _, keep_whitespace, _), template)| (start, end, template.as_str(), keep_whitespace)).collect();
-                let (edits, selections, _) = snippet_edits(model, &self.languages, &snippets, clipboard.as_deref());
+                let (edits, selections, _) = snippet_edits(model, &self.languages, self.folder.as_ref().map(|tree| &tree.workspace), &snippets, clipboard.as_deref());
                 let pairs = self.languages.rules(&model.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();
                 model.execute_edits_tracking_pairs(edits, Some(selections), EditReason::Unknown("snippet"), pairs)
             } else if in_active_editor {
@@ -168,14 +168,13 @@ impl Workbench {
     }
 
     /// `ITextModelService.createModelReference`: a file from disk, or what the session read from an extension's provider.
-    pub(super) fn resolve_document(&self, scheme: &str, path: &Path, provider_files: &Value) -> Result<TextDocument, Value> {
+    pub(super) fn resolve_document(&mut self, scheme: &str, path: &Path, provider_files: &Value) -> Result<TextDocument, Value> {
+        if crate::editor::on_disk(scheme) {
+            return self.read_document(scheme, path).map_err(|error| serialized_error(&crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])));
+        }
         let settings = self.settings.lock().unwrap();
         if scheme == "untitled" {
             return Ok(TextDocument::untitled(path, "", None, &self.languages, &settings));
-        }
-        if crate::editor::on_disk(scheme) {
-            let bytes = std::fs::read(path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
-            return Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings));
         }
         let file = provider_files.as_array().into_iter().flatten().find(|file| uri_parts(&file["uri"]).is_ok_and(|(file_scheme, file_path)| file_scheme == scheme && file_path == path));
         let Some(file) = file else {

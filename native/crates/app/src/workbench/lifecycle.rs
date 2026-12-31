@@ -139,6 +139,7 @@ impl Workbench {
         self.save_suggest_memory();
         self.save_code_lens_cache();
         self.save_pending_comments();
+        self.store_scm_input_drafts();
     }
 
     /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is
@@ -236,14 +237,16 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     true
 }
 
-/// AppKit can quit from the Dock without running the workbench's Quit command.
-#[cfg(target_os = "macos")]
-pub(crate) fn watch_macos_quit(cx: &App) {
+/// Saves the windows state when the app quits without the workbench's Quit command: AppKit quits from the Dock, and
+/// Windows ends the session (shutdown, restart, logoff) through GPUI's quit callback, which runs the app quit
+/// observers, as `lifecycleMainService.onWillShutdown` saves them in windowsStateHandler.ts. Any quit then flushes the
+/// storages: GPUI polls the future once every observer has run and the windows are gone, and AppKit exits right after.
+pub(crate) fn watch_app_quit(cx: &App) {
     cx.on_app_quit(|cx| {
         if cx.windows().into_iter().any(|handle| handle.downcast::<Workbench>().is_some()) {
             save_windows_state(cx);
         }
-        async {}
+        async { storage::flush_all() }
     }).detach();
 }
 

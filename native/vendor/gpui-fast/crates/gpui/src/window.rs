@@ -2594,6 +2594,10 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active {
+                            // The compositor can take Tab in Alt+Tab and report Alt up only on return.
+                            window.pending_modifier.saw_other_input = true;
+                        }
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
                             SystemWindowTabController::sync_tab_group(cx, tabs);
                         }
@@ -6928,16 +6932,19 @@ impl Window {
             PlatformInput::MouseMove(mouse_move) => {
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
+                self.pending_modifier.saw_other_input |= mouse_move.pressed_button.is_some();
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
+                self.pending_modifier.saw_other_input = true;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
                 self.mouse_position = mouse_up.position;
                 self.modifiers = mouse_up.modifiers;
+                self.pending_modifier.saw_other_input = true;
                 PlatformInput::MouseUp(mouse_up)
             }
             PlatformInput::MousePressure(mouse_pressure) => {
@@ -12091,6 +12098,46 @@ mod tests {
             .expect("window exists");
         cx.run_until_parked();
         assert_eq!(handled.get(), 1);
+    }
+
+    #[gpui::test]
+    fn switching_windows_during_alt_does_not_trigger_a_standalone_tap(cx: &mut TestAppContext) {
+        use crate::{KeyBinding, Modifiers, VisualContext as _};
+
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new(
+                "alt",
+                StandaloneModifierAction,
+                Some("StandaloneModifier"),
+            )]);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            window.focus(&focus_handle, cx);
+            StandaloneModifierView {
+                focus_handle,
+                action_count: 0,
+            }
+        });
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let platform_window = cx.test_window(cx.window_handle());
+        for still_down in [false, true] {
+            cx.simulate_modifiers_change(alt);
+            platform_window.simulate_active_status_change(false);
+            platform_window.simulate_active_status_change(true);
+            if still_down {
+                cx.simulate_modifiers_change(alt);
+            }
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.update(|_, cx| assert_eq!(view.read(cx).action_count, 0));
+        }
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).action_count, 1));
     }
 
     #[gpui::test]

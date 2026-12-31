@@ -40,7 +40,7 @@ fn refuses_links_that_leave_the_package() {
     assert_eq!(refusal(&[TarEntry::Symlink("./up", "../outside")]), "The symbolic link up points outside the package.");
     assert_eq!(refusal(&[TarEntry::Symlink("./root", "/etc")]), "The symbolic link root points outside the package.");
     assert_eq!(refusal(&[TarEntry::Symlink("./a", "sub"), TarEntry::Symlink("./b", "a/../..")]), "The symbolic link b points outside the package.");
-    assert_eq!(refusal(&[TarEntry::Symlink("./link", "."), TarEntry::File("./link/file", b"x", 0o644)]), "The package entry link/file lies beneath a symbolic link.");
+    assert_eq!(refusal(&[TarEntry::Symlink("./link", "."), TarEntry::File("./link/file", b"x", 0o644)]), format!("The package entry {} lies beneath a symbolic link.", Path::new("link").join("file").display()));
     assert_eq!(refusal(&[TarEntry::HardLink("./hard", "/etc/passwd")]), "The package entry ./hard is a Link, which a package may not hold.");
 }
 

@@ -17,6 +17,8 @@ use anyhow::{Context as _, bail};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, WeakEntity};
 use serde_json::Value;
 
+use crate::nls::localize_args;
+
 /// abstractUpdateService.ts: the first check 30 s after startup, then hourly with `update.mode: default`.
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -123,24 +125,24 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
     match status {
         200 => {}
         204 | 401 | 403 | 404 => return Ok(None),
-        _ => bail!("Server returned {status}"),
+        _ => bail!(localize_args("rscode/update#serverStatus", "Server returned {0}", &[&status.to_string()])),
     }
-    let feed: Value = serde_json::from_slice(body).context("The update feed is not JSON")?;
+    let feed: Value = serde_json::from_slice(body).with_context(|| localize_args("rscode/update#feedNotJson", "The update feed is not JSON", &[]))?;
     let text = |key: &str| feed[key].as_str().filter(|value| !value.is_empty());
     // checkForUpdateNoDownload: an entry without url, version or productVersion is no update.
     let (Some(version), Some(product_version), Some(url), Some(timestamp)) = (text("version"), text("productVersion"), text("url"), feed["timestamp"].as_i64()) else {
         return Ok(None);
     };
-    let sha256hash = text("sha256hash").filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).context("The update feed has no SHA-256 hash")?;
+    let sha256hash = text("sha256hash").filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).with_context(|| localize_args("rscode/update#feedNoHash", "The update feed has no SHA-256 hash", &[]))?;
     let url = url::Url::parse(feed_url)?.join(url)?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        bail!("The update URL must use https: {url}");
+        bail!(localize_args("rscode/update#urlNotHttps", "The update URL must use https: {0}", &[url.as_str()]));
     }
-    let candidate = semver::Version::parse(product_version).with_context(|| format!("The update's version {product_version} is not a semantic version"))?;
+    let candidate = semver::Version::parse(product_version).with_context(|| localize_args("rscode/update#versionInvalid", "The update's version {0} is not a semantic version", &[product_version]))?;
     let release = match feed.get("release") {
         None => 0,
-        Some(release) => release.as_u64().with_context(|| format!("The update's release {release} is not a non-negative integer"))?,
+        Some(release) => release.as_u64().with_context(|| localize_args("rscode/update#releaseInvalid", "The update's release {0} is not a non-negative integer", &[&release.to_string()]))?,
     };
     if (&candidate, release, timestamp) <= (&build.version, build.release, build.timestamp) {
         return Ok(None);
@@ -157,7 +159,7 @@ pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
-    let split = output.stdout.iter().rposition(|byte| *byte == b'\n').context("curl wrote no status")?;
+    let split = output.stdout.iter().rposition(|byte| *byte == b'\n').with_context(|| localize_args("rscode/update#noStatus", "curl wrote no status", &[]))?;
     let status = std::str::from_utf8(&output.stdout[split + 1..])?.parse()?;
     Ok((status, output.stdout[..split].to_vec()))
 }
@@ -532,13 +534,13 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
         let total = content_length(&std::fs::read_to_string(&headers).unwrap_or_default());
         if !this.update(cx, |this, cx| this.set_progress(downloaded, total, cx))? {
             let _ = curl.kill();
-            bail!("The download was cancelled");
+            bail!(localize_args("rscode/update#downloadCanceled", "The download was cancelled", &[]));
         }
     };
     if !status.success() {
         let mut stderr = String::new();
         curl.stderr.take().context("curl's stderr")?.read_to_string(&mut stderr)?;
-        bail!("Could not download the update: {}", stderr.trim());
+        bail!(localize_args("rscode/update#downloadFailed", "Could not download the update: {0}", &[stderr.trim()]));
     }
     let (sha256hash, bundle) = (update.sha256hash.clone(), config.bundle.clone());
     if cfg!(windows) {

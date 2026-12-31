@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::Value;
 
-use super::vscode::{filter, take_query_filters};
-use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location};
+use super::vscode::{InstallError, filter, take_query_filters};
+use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location, replace};
 use crate::request::{Request, Response, request};
 use crate::targz::Package;
 use crate::zed_manifest;
@@ -117,8 +117,8 @@ impl ZedStore {
         let info = ExtensionInfo { id: id.into(), uuid: None, version: version.map(Into::into), pre_release: false };
         match (self.get_extensions(&[info])?.into_iter().next(), version) {
             (Some(extension), _) => Ok(extension),
-            (None, Some(version)) => bail!("The extension '{id}' cannot be installed because the requested version '{version}' was not found."),
-            (None, None) => bail!("The extension '{id}' cannot be installed because it was not found."),
+            (None, Some(version)) => bail!(InstallError::NotFound(id.into(), Some(version.into()))),
+            (None, None) => bail!(InstallError::NotFound(id.into(), None)),
         }
     }
 
@@ -205,7 +205,7 @@ impl ZedStore {
             });
             match attempt {
                 Ok(package) => {
-                    std::fs::write(&location, package)?;
+                    replace(&location, &package)?;
                     return Ok(location);
                 }
                 Err(error) => last_error = Some(error),

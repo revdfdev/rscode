@@ -278,9 +278,12 @@ pub(super) struct ContainerPanes {
     pub(super) drop: Option<(&'static str, bool)>,
     /// The header a pointer focused: paneHeaders.css `:focus:not(:focus-visible)` draws no outline until a key.
     pointer_focused: Option<&'static str>,
-    /// Each pane's bounds in the last frame. `.pane:hover` tests the pointer against them: GPUI's `is_hovered` turns
-    /// false after a key, a browser's `:hover` does not (the header actions under an open quick pick).
+    /// Each pane's bounds in the last frame.
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    /// `.pane:hover`: the pane the pointer last moved over. Only a pointer move changes it: GPUI's `is_hovered` turns
+    /// false after a key, a browser's `:hover` does not (the header actions under an open quick pick). Reading the
+    /// pointer while drawing would draw the part again on every move over the window.
+    hovered: std::cell::Cell<Option<&'static str>>,
 }
 
 /// A view's body in the pane view: a header title and its content.
@@ -335,6 +338,24 @@ impl Workbench {
             PaneContainer::Scm => &self.scm_panes,
             other => self.generated_panes.get(other.container_id()).expect("a container is laid out before use"),
         }
+    }
+
+    /// The most height the body of view `id` has in the panes laid out for this frame; the window's while they are
+    /// side by side.
+    pub(super) fn pane_body_height(&self, id: &str, window: &Window) -> f32 {
+        let window_height = f32::from(window.viewport_size().height);
+        let containers = [&self.explorer_panes, &self.scm_panes].into_iter().chain(self.generated_panes.values());
+        let heights = containers.filter_map(|panes| {
+            let view = panes.view.as_ref()?;
+            let index = view.ids().iter().position(|&pane| pane == id)?;
+            if view.is_horizontal() {
+                return Some(window_height);
+            }
+            let size = view.sizes()[index];
+            // A lone view is merged into its container and fills it, whatever its pane's size.
+            Some(if view.ids().len() == 1 { size.max(view.height()) } else { size })
+        });
+        heights.reduce(f32::max).unwrap_or(window_height)
     }
 
     pub(super) fn panes_laid_out(&self, container: PaneContainer) -> bool {
@@ -619,7 +640,7 @@ impl Workbench {
             let more = (!pane.draws_more && self.has_view_toggle(container.key())).then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
             // explorerView.ts `PRESERVE_MERGED_WORKSPACE_NAME_CASE_CLASS`: the folder's name keeps its case.
-            let title = self.side_bar_title_shared(self.view_header_text(&title, id == FILE_VIEW), false).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
+            let title = self.side_bar_title_shared(self.view_header_text(&title, id == FILE_VIEW), false).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(true, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
             let body = div().id(id).relative().flex_1().min_h_0().flex().flex_col().child(pane.body);
             return frame.child(title).child(self.with_pane_drop(body, container, id, false, cx));
         }
@@ -719,9 +740,36 @@ impl Workbench {
             .overflow_hidden()
             .child(header)
             .when_some(body, |pane, body| pane.child(div().flex_1().min_h_0().flex().flex_col().child(body)))
-            .child(canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(id, bounds), |_, _, _, _| ()).absolute().inset_0())
-            .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()));
+            .child(self.pane_hover_probe(container, id, tracked, cx));
         self.with_pane_drop(pane, container, id, horizontal, cx).into_any_element()
+    }
+
+    /// `.pane:hover` from a probe over the pane's children that blocks nothing: a child that blocks the mouse (a list's
+    /// scrollbar track) keeps the pane hovered, an overlay over the pane (a menu) does not. Its `on_hover` also follows a
+    /// layout change under a still pointer (a key that collapses a pane) and holds still while a wheel scrolls, and a
+    /// key press leaves the hover as it is, as a browser's `:hover`. The Workbench draws again only when the hovered
+    /// pane changes.
+    fn pane_hover_probe(&self, container: PaneContainer, id: &'static str, tracked: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("pane-hover")
+            .absolute()
+            .inset_0()
+            .child(canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(id, bounds), |_, _, _, _| ()).absolute().inset_0())
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| workbench.set_pane_hover(container, id, *hovered, cx)))
+    }
+
+    /// The pointer is over pane `id` or not: the hovered pane of `container` follows, and a change draws again.
+    pub(super) fn set_pane_hover(&mut self, container: PaneContainer, id: &'static str, over: bool, cx: &mut Context<Self>) {
+        // The last frame's probe can report a container whose last view has moved away since.
+        if !self.panes_laid_out(container) {
+            return;
+        }
+        let pane = &self.panes(container).hovered;
+        let hovered = if over { Some(id) } else { pane.get().filter(|hovered| *hovered != id) };
+        if pane.replace(hovered) != hovered {
+            cx.notify();
+        }
     }
 
     /// viewPaneContainer.ts `registerTarget` on a pane's `dropTargetElement` with its `ViewPaneDropOverlay`: a view
@@ -819,8 +867,8 @@ impl Workbench {
 
     /// `.pane:hover`. The hover changes only on a mouse move, where a browser drops `:hover` once `.context-view-block`
     /// covers the pointer: the pane counts as not hovered while a context menu is open.
-    pub(super) fn pane_hovered(&self, container: PaneContainer, id: &'static str, window: &Window) -> bool {
-        self.context_menu.is_none() && self.panes(container).bounds.borrow().get(id).is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+    pub(super) fn pane_hovered(&self, container: PaneContainer, id: &'static str) -> bool {
+        self.context_menu.is_none() && self.panes(container).hovered.get() == Some(id)
     }
 
     /// `.pane-header`: a click, Enter or Space toggles, Left collapses, Right expands, Up and Down move to the
@@ -838,7 +886,7 @@ impl Workbench {
             || (id == super::testing_view::TESTING_VIEW && (self.testing_view.tree_focus.is_focused(window) || self.testing_view.filter.focus.is_focused(window)))
             || self.setting("workbench.view.alwaysShowHeaderActions") == json!(true);
         // paneview.css: the actions are `display: none` until shown, so they take no room from the title.
-        let actions = actions.filter(|_| expanded && (show_actions || self.pane_hovered(container, id, window)));
+        let actions = actions.filter(|_| expanded && (show_actions || self.pane_hovered(container, id)));
         let has_actions = actions.is_some();
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
@@ -904,7 +952,7 @@ impl Workbench {
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
-                .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
+                .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(self.explorer_title_actions_shown(window) || self.pane_hovered(container, id), cx)))
                 .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);

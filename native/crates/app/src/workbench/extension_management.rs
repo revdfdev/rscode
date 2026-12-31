@@ -2,7 +2,7 @@
 //! notification after a VSIX install, and the contributions the workbench reads again once the host runs the change.
 
 use crate::nls::localize_key;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
@@ -11,7 +11,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use exthost::extension_management::Job;
 use anyhow::Context as _;
-use exthost::stores::{ExtensionInfo, GalleryVersion, Operation, Stores};
+use exthost::stores::{ExtensionInfo, GalleryExtension, GalleryVersion, Operation, Stores};
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
 use gpui::{Context, PromptLevel, Task, Window};
@@ -114,7 +114,7 @@ impl Workbench {
         let stores = self.stores.clone();
         let installed = self.extensions.clone();
         let prepare = cx.background_executor().spawn(async move {
-            let mut jobs = Vec::new();
+            let mut packages = Vec::new();
             let mut queued: Vec<String> = Vec::new();
             for vsix in &vsixs {
                 // A VSIX without a readable manifest fails in its own install job, with its error.
@@ -134,9 +134,10 @@ impl Workbench {
                         continue;
                     }
                     queued.push(other.id.to_lowercase());
-                    jobs.push(Job::InstallGallery(stores.download(&other, Operation::Install, &downloads, verify_signature)?, Box::new(other)));
+                    packages.push((other, Operation::Install));
                 }
             }
+            let mut jobs = download_all(&stores, packages, &downloads, verify_signature)?;
             jobs.extend(vsixs.into_iter().map(Job::InstallVsix));
             anyhow::Ok(jobs)
         });
@@ -173,7 +174,7 @@ impl Workbench {
         let previous = std::mem::replace(&mut self.stores, configured);
         let unverified: Vec<String> = self.stores.enabled().filter(|store| store.signing().is_none() && previous.get(&store.id).is_some_and(|before| before.signing().is_some())).map(|store| store.name.clone()).collect();
         for name in unverified {
-            self.notify(Notification::new(Severity::Warning, format!("The store '{name}' no longer checks signatures: its extensions install without a signature check.")));
+            self.notify(Notification::new(Severity::Warning, crate::nls::localize_args("rscode/workbench/extensions#signaturesOff", "The store '{0}' no longer checks signatures: its extensions install without a signature check.", &[&name])));
         }
         self.register_store_searches(&previous);
         let stores = &self.stores;
@@ -293,17 +294,14 @@ impl Workbench {
                 cx.background_executor()
                     .spawn(async move {
                         // `installExtensions`: the dependencies and pack members install before the extension.
-                        let mut jobs = Vec::new();
                         let extension = selection.pop().expect("lookup always includes the requested extension");
                         if extension.store_kind != exthost::stores::StoreKind::Static {
                             selection = stores.dependencies_and_packs(Some(&extension.store), &extension.id, &extension.dependencies, &extension.extension_pack, &installed_extensions, pre_release)?;
                         }
-                        for other in selection {
-                            jobs.push(Job::InstallGallery(stores.download(&other, Operation::Install, &downloads, verify_signature)?, Box::new(other)));
-                        }
                         let publisher = (extension.publisher_trust_key(), extension.publisher_display_name.clone());
-                        jobs.push(Job::InstallGallery(stores.download(&extension, operation, &downloads, verify_signature)?, Box::new(extension)));
-                        Ok((jobs, publisher))
+                        let mut packages: Vec<_> = selection.into_iter().map(|other| (other, Operation::Install)).collect();
+                        packages.push((extension, operation));
+                        Ok((download_all(&stores, packages, &downloads, verify_signature)?, publisher))
                     })
                     .await
             };
@@ -314,9 +312,9 @@ impl Workbench {
                             && extension.store_kind == exthost::stores::StoreKind::Static
                             && !workbench.stores.get(&extension.store).is_some_and(|store| store.enabled && store.kind == extension.store_kind && store.publisher_authority() == extension.publisher_authority)
                         {
-                            let error = "The registry changed while installing. Select the extension again.";
-                            workbench.notify_error(error.to_owned());
-                            return Outcome::Ready(Err(serialized_error(error)));
+                            let error = crate::nls::localize_args("rscode/workbench/extensions#registryChanged", "The registry changed while installing. Select the extension again.", &[]);
+                            workbench.notify_error(error.clone());
+                            return Outcome::Ready(Err(serialized_error(&error)));
                         }
                     }
                     // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher.
@@ -598,30 +596,31 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
-    /// Runs the jobs one after another on the host thread, then reads the contributions of the running extensions.
+    /// Runs the jobs one after another on the host thread, then reads the contributions of the running extensions once.
     /// The first failure is shown and rejects the command, as `onUnexpectedError` and the rethrow upstream do.
     pub(super) fn run_extension_jobs(&mut self, jobs: Vec<Job>, done: Option<std::borrow::Cow<'static, str>>, cx: &mut Context<Self>, error_text: impl Fn(String) -> String + 'static) -> Outcome {
         let replies: Vec<_> = jobs.into_iter().map(|job| self.host.run_extensions(job)).collect();
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let mut result = Ok(Value::Null);
+            let mut running = None;
             for reply in replies {
-                let reply = reply.await.unwrap_or_else(|_| Err("The extension host is not running.".into()));
-                let updated = workbench.update(cx, |workbench, cx| {
-                    match reply {
-                        Ok(running) => workbench.set_running_extensions(running, cx),
-                        Err(error) if result.is_ok() => {
-                            let error = error_text(error);
-                            workbench.notify_error(error.clone());
-                            result = Err(serialized_error(&error));
+                match reply.await.unwrap_or_else(|_| Err(crate::nls::localize_args("rscode/workbench/extensions#hostNotRunning", "The extension host is not running.", &[]))) {
+                    Ok(extensions) => running = Some(extensions),
+                    Err(error) if result.is_ok() => {
+                        let error = error_text(error);
+                        if workbench.update(cx, |workbench, cx| { workbench.notify_error(error.clone()); cx.notify(); }).is_err() {
+                            return;
                         }
-                        Err(_) => {}
+                        result = Err(serialized_error(&error));
                     }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    return;
+                    Err(_) => {}
                 }
+            }
+            if let Some(running) = running
+                && workbench.update(cx, |workbench, cx| { workbench.set_running_extensions(running, cx); cx.notify(); }).is_err()
+            {
+                return;
             }
             if let (Ok(_), Some(done)) = (&result, done) {
                 let _ = workbench.update(cx, |workbench, cx| {
@@ -755,7 +754,7 @@ impl Workbench {
         let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);
         if self.theme.settings_id == previous_theme {
-            self.customize_theme();
+            self.customize_theme(cx);
         }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();
@@ -831,7 +830,7 @@ async fn first_vsix_store(stores: Stores, id: &str, executor: &gpui::BackgroundE
 fn vsix_file_name(id: &str, version: &str, target_platform: &str) -> anyhow::Result<String> {
     for part in [id, version] {
         if part.is_empty() || part.contains(['/', '\\']) || part.contains("..") {
-            anyhow::bail!("The gallery sent an invalid extension id or version: '{part}'.");
+            anyhow::bail!(crate::nls::localize_args("rscode/workbench/extensions#invalidGalleryId", "The gallery sent an invalid extension id or version: '{0}'.", &[part]));
         }
     }
     let suffix = match target_platform {
@@ -852,6 +851,10 @@ fn install_error(error: &anyhow::Error) -> String {
         Some(InstallError::NoRelease(name)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundReleaseExtension", "Can't install release version of '{0}' extension because it has no release version.", &[name]),
         Some(InstallError::Incompatible(id, version)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundCompatibleDependency", "Can't install '{0}' extension because it is not compatible with the current version of {1} (version {2}).", &[id, exthost::product_name(), version]),
         Some(InstallError::Signature(code)) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", "Signature verification failed with '{0}' error.", &[code]),
+        Some(InstallError::StoreDisabled(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeIsDisabled", "The extension '{0}' cannot be installed because its store '{1}' is disabled.", &[id, store]),
+        Some(InstallError::StoreRemoved(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeWasRemoved", "The extension '{0}' cannot be installed because its store '{1}' was removed.", &[id, store]),
+        Some(InstallError::NoStore(id)) => crate::nls::localize_args("rscode/workbench/extensions#noStoreForInstall", "The extension '{0}' cannot be installed because no extension store is enabled. Enable one in Extensions: Manage Stores...", &[id]),
+        Some(InstallError::SourceChanged(id)) => crate::nls::localize_args("rscode/workbench/extensions#sourceChanged", "The source of '{0}' changed or was disabled.", &[id]),
         None => format!("{error:#}"),
     }
 }
@@ -873,6 +876,27 @@ fn install_prompt(display_name: &str, publisher_display_name: &str, justificatio
         None => localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsWorkbenchService#installButtonLabel"), "&&Install Extension").into_owned(),
     };
     (message, detail, label)
+}
+
+const PARALLEL_DOWNLOADS: usize = 4;
+
+/// The install jobs of `packages` in their order, downloaded `PARALLEL_DOWNLOADS` at a time as `installExtensions` runs
+/// its tasks together.
+fn download_all(stores: &Stores, packages: Vec<(GalleryExtension, Operation)>, downloads: &Path, verify_signature: bool) -> anyhow::Result<Vec<Job>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let locations: Vec<std::sync::OnceLock<anyhow::Result<PathBuf>>> = packages.iter().map(|_| std::sync::OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_DOWNLOADS.min(packages.len()) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((extension, operation)) = packages.get(index) else { break };
+                    let _ = locations[index].set(stores.download(extension, *operation, downloads, verify_signature));
+                }
+            });
+        }
+    });
+    packages.into_iter().zip(locations).map(|((extension, _), location)| Ok(Job::InstallGallery(location.into_inner().expect("every package was downloaded")?, Box::new(extension)))).collect()
 }
 
 #[cfg(test)]
