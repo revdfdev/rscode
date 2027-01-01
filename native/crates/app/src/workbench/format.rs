@@ -102,12 +102,12 @@ impl Workbench {
         self.commands.register("editor.action.formatSelection.multiple", |workbench, _, window, cx| workbench.format_selection_with(window, cx));
         self.commands.register("editor.action.formatDocument.none", |workbench, _, window, cx| workbench.format_document_none(window, cx));
         self.commands.register("editor.action.formatChanges", |workbench, _, window, cx| workbench.format_changes_command(window, cx));
-        self.commands.register("_executeFormatDocumentProvider", |workbench, args, _, cx| workbench.execute_format_provider(&args, None, cx));
-        self.commands.register("_executeFormatRangeProvider", |workbench, args, _, cx| {
+        self.register_model_command("_executeFormatDocumentProvider", |workbench, args, cx| workbench.execute_format_provider(&args, None, cx));
+        self.register_model_command("_executeFormatRangeProvider", |workbench, args, cx| {
             let range = args.get(1).cloned().unwrap_or_default();
             workbench.execute_format_provider(&args, Some(range), cx)
         });
-        self.commands.register("_executeFormatOnTypeProvider", |workbench, args, _, cx| workbench.execute_format_on_type_provider(&args, cx));
+        self.register_model_command("_executeFormatOnTypeProvider", |workbench, args, cx| workbench.execute_format_on_type_provider(&args, cx));
         self.commands.register(CONFIGURE_DEFAULT_FORMATTER, |workbench, _, window, cx| {
             if let Some(key) = workbench.active_model_key() {
                 let editor = workbench.editors.model(&key.scheme, &key.path).expect("the active model");

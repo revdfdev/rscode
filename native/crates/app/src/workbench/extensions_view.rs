@@ -1409,11 +1409,13 @@ impl Workbench {
         self.local_extensions().into_iter().filter(|extension| extension.outdated()).collect()
     }
 
-    /// `install(extension)` of the gallery's latest version over the installed one.
+    /// `install(extension)` of the gallery's latest version over the installed one, from the store the update
+    /// check found it in: a storeless install must not move to an earlier store that also carries the id.
     pub(super) fn update_extension(&mut self, extension: &Extension, cx: &mut Context<Self>) -> Outcome {
         let pre_release = extension.pre_release();
         let id = extension.identifier().id;
-        self.install_from_gallery(id, None, pre_release, None, cx)
+        let store = extension.store().filter(|store| !store.is_empty()).map(str::to_owned);
+        self.install_from_gallery(id, None, pre_release, store, cx)
     }
 
     pub(crate) fn registry_startup_delay(&self, cx: &App) -> Duration {
@@ -1454,7 +1456,7 @@ impl Workbench {
         self.check_for_updates_task(UpdateScope::All, cx).detach();
     }
 
-    fn check_for_updates_task(&mut self, scope: UpdateScope, cx: &mut Context<Self>) -> Task<()> {
+    fn check_for_updates_task(&mut self, scope: UpdateScope, cx: &mut Context<Self>) -> Task<Vec<String>> {
         let installed: Vec<_> = self.extensions_viewlet.installed.iter()
             .filter(|extension| extension.description["isBuiltin"] != true)
             .filter(|extension| {
@@ -1471,15 +1473,17 @@ impl Workbench {
             .map(exthost::stores::update_query)
             .collect();
         if installed.is_empty() {
-            return Task::ready(());
+            return Task::ready(Vec::new());
         }
         let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move { stores.updates(&installed) });
         cx.spawn(async move |workbench, cx| {
-            let found = match fetch.await {
-                Ok(found) => found,
-                Err(error) => return eprintln!("[extensions] checking for updates: {error:#}"),
-            };
+            let check = fetch.await;
+            let errors: Vec<String> = check.errors.iter().map(|error| format!("{error:#}")).collect();
+            for error in &errors {
+                eprintln!("[extensions] checking for updates: {error}");
+            }
+            let found = check.extensions;
             let _ = workbench.update(cx, |workbench, cx| {
                 let mut checked = std::collections::HashSet::with_capacity(found.len());
                 for gallery in found {
@@ -1490,6 +1494,7 @@ impl Workbench {
                 workbench.refresh_extensions_views(cx);
                 workbench.auto_update_extensions(&checked, cx);
             });
+            errors
         })
     }
 
@@ -1497,15 +1502,20 @@ impl Workbench {
     fn check_for_updates_and_notify(&mut self, cx: &mut Context<Self>) {
         let check = self.check_for_updates_task(UpdateScope::All, cx);
         cx.spawn(async move |workbench, cx| {
-            check.await;
+            let errors = check.await;
             let _ = workbench.update(cx, |workbench, cx| {
+                if let Some(error) = errors.first() {
+                    drop(workbench.prompt_notification(Severity::Error, error.clone(), &[]));
+                }
                 let outdated = workbench.outdated_extensions();
                 let message = match outdated.len() {
                     0 => localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#noUpdatesAvailable"), "All extensions are up to date.").into(),
                     1 => crate::nls::localize_args("rscode/workbench/extensions#oneUpdate", "1 extension has an update available.", &[]),
                     count => crate::nls::localize_args("rscode/workbench/extensions#manyUpdates", "{0} extensions have updates available.", &[&count.to_string()]),
                 };
-                drop(workbench.prompt_notification(Severity::Info, message, &[]));
+                if errors.is_empty() || !outdated.is_empty() {
+                    drop(workbench.prompt_notification(Severity::Info, message, &[]));
+                }
                 cx.notify();
             });
         })

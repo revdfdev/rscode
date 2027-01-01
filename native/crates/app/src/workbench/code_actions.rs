@@ -467,7 +467,7 @@ impl Workbench {
     fn apply_code_action_in_save(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, (retrigger, preview): (bool, bool), window: AnyWindowHandle, close: Option<Rc<super::actions::CloseOrigin>>, cx: &mut Context<Self>) -> Task<()> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
-            true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
+            true => Some(self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
             false => None,
         };
         cx.spawn(async move |workbench, cx| {
@@ -570,7 +570,7 @@ impl Workbench {
                 for (index, item) in set.valid.iter().enumerate().take(resolve_count) {
                     let supports_resolve = workbench.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
                     if supports_resolve && item.action["edit"].is_null() {
-                        resolving.push((index, workbench.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
+                        resolving.push((index, workbench.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
                     }
                 }
                 resolving

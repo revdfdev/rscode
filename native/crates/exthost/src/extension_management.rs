@@ -3,8 +3,8 @@
 //! tasks of a VSIX (`InstallExtensionInProfileTask`, `UninstallExtensionInProfileTask`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -21,13 +21,12 @@ use crate::session::Session;
 use crate::settings_file_system::{schema_changes, schema_contents};
 use crate::targz::Package;
 use crate::zed_manifest;
-use crate::Waker;
 use crate::zip::Archive;
+use crate::{Waker, WakingSender};
 
 /// `DELETED_FOLDER_POSTFIX`.
 const DELETED_FOLDER_POSTFIX: &str = ".vsctmp";
 
-#[derive(Clone)]
 pub struct UserExtensions {
     pub folder: PathBuf,
     /// The current profile's `extensions.json`: `<folder>/extensions.json` in the default profile.
@@ -603,12 +602,13 @@ impl WindowExtensions {
     }
 }
 
-/// The disk part of `WindowExtensions::run`: the extensions to start and the ids to stop once `job` is done.
-/// One job at a time in the process: the installer of an ended session can still run beside the next session's, and
-/// each job reads `extensions.json` and writes it back.
-pub fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Job) -> anyhow::Result<(Vec<ScannedExtension>, Vec<String>)> {
+type DiskResult = anyhow::Result<(Vec<ScannedExtension>, Vec<String>)>;
+
+/// Serialize read-modify-write of `extensions.json` across windows and installers finishing after a restart.
+fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Job) -> DiskResult {
     static DISK: Mutex<()> = Mutex::new(());
-    let _disk = DISK.lock().unwrap_or_else(PoisonError::into_inner);
+    // Enablement keeps its place in this session's queue without waiting for another window to unpack a VSIX.
+    let _disk = (!matches!(job, Job::Delta(..))).then(|| DISK.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(match job {
         Job::InstallVsix(vsix) => {
             let installed = user.install_vsix(&vsix)?;
@@ -634,11 +634,8 @@ pub fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Jo
     })
 }
 
-type DiskResult = anyhow::Result<(Vec<ScannedExtension>, Vec<String>)>;
-
-/// Runs `run_on_disk` for each job on a thread of its own, one at a time and in order, and wakes the session when one
-/// is done. The session thread keeps serving the host while a package unpacks, as upstream installs in the shared
-/// process. The jobs queued when the session ends still run. `R` is what answers the job.
+/// Upstream's sharedProcessMain.ts runs ExtensionManagementService outside the workbench. One worker per session
+/// runs the jobs in order while the session serves the host. `R` travels with the job to answer it after the delta.
 pub struct Installer<R> {
     jobs: Sender<(Job, R)>,
     done: Receiver<(DiskResult, R)>,
@@ -648,10 +645,11 @@ impl<R: Send + 'static> Installer<R> {
     pub fn new(user: UserExtensions, builtins: Vec<ScannedExtension>, waker: Waker) -> Installer<R> {
         let (jobs, queue) = channel::<(Job, R)>();
         let (finished, done) = channel();
+        let finished = WakingSender::new(finished, waker);
         std::thread::spawn(move || {
             for (job, reply) in queue {
+                // Finish queued installs even if the session has gone away and no longer takes the results.
                 let _ = finished.send((run_on_disk(&user, &builtins, job), reply));
-                waker.wake();
             }
         });
         Installer { jobs, done }
@@ -661,8 +659,8 @@ impl<R: Send + 'static> Installer<R> {
         let _ = self.jobs.send((job, reply));
     }
 
-    pub fn finished(&self) -> Vec<(DiskResult, R)> {
-        self.done.try_iter().collect()
+    pub fn finished(&self) -> impl Iterator<Item = (DiskResult, R)> + '_ {
+        self.done.try_iter()
     }
 }
 

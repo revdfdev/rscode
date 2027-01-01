@@ -162,7 +162,7 @@ impl Workbench {
             Outcome::done()
         });
         self.register_suggest_widget_commands();
-        self.commands.register("_executeCompletionItemProvider", |workbench, args, _, cx| workbench.execute_completion_item_provider(&args, cx));
+        self.register_model_command("_executeCompletionItemProvider", |workbench, args, cx| workbench.execute_completion_item_provider(&args, cx));
     }
 
     /// `cancel`: the request and the timer stop, the session ends, the widget hides unless it retriggers.

@@ -1501,8 +1501,7 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            let has_text = item.is_some();
-            state.clipboard.set(item, formats);
+            let has_text = state.clipboard.set(item, formats);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
